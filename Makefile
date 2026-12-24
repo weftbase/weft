@@ -18,7 +18,7 @@ MODULES = $(shell $(GO) list -m -f '{{.Dir}}')
 # tidy, fmt).
 PKGS = $(addsuffix /...,$(shell $(GO) list -m))
 
-.PHONY: check build test views-verify vet fmt lint layering layering-selftest tidy generate live tools apidiff apidiff-core apidiff-all apidiff-selftest offline examples extstore fuzz fuzz-journal soak stress
+.PHONY: check build test test-part test-part-selftest views-verify vet fmt lint layering layering-selftest tidy generate live tools apidiff apidiff-core apidiff-all apidiff-selftest offline examples extstore fuzz fuzz-journal soak stress
 
 # The local gate in one command: what to run before claiming done
 # (AGENTS.md, "Working in this repo"). The cheap gates first.
@@ -39,9 +39,18 @@ test:
 
 # The engine and thread suites again with every engine.Views read
 # checked against a fold of the session read from seq 0
-# (WEFT_VIEWS_VERIFY=1, docs/testing.md). CI's test job runs it.
+# (WEFT_VIEWS_VERIFY=1, docs/testing.md). CI runs it in parts (test-part).
 views-verify:
 	WEFT_VIEWS_VERIFY=1 $(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) ./internal/engine/... ./thread/...
+
+# One part of test and views-verify together, as CI's parallel jobs run
+# them: PART="./thread 1/3", or PART=rest for every other package.
+test-part:
+	GO=$(GO) TEST_TIMEOUT=$(TEST_TIMEOUT) scripts/test-part.sh $(PART)
+
+# The parts ci.yml names are the whole suite. CI runs it.
+test-part-selftest:
+	GO=$(GO) scripts/test-part-selftest.sh
 
 vet:
 	$(GO) vet $(PKGS)

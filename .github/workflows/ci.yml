@@ -8,36 +8,63 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request makes its older run pointless.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
+  # The race suites of every workspace module (ADR 0027), on the support
+  # policy's two releases: the current Go and N-1 (go.mod pins the minimum,
+  # see README "Development"). The parts together are `make test` and `make
+  # views-verify`: the two slow packages are split by test name, each part
+  # builds once and runs with and without WEFT_VIEWS_VERIFY=1, and the job
+  # test-parts checks that no test is left out. The live suite is never in
+  # CI — no keys; it is a release-time manual step.
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        # Support policy: current Go release and N-1 (go.mod pins the
-        # minimum). See README "Development".
         go-version: ["1.26.x", "stable"]
+        part: [rest, ./internal/engine 1/2, ./internal/engine 2/2, ./thread 1/3, ./thread 2/3, ./thread 3/3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        id: go
+        with:
+          go-version: ${{ matrix.go-version }}
+          check-latest: true
+          cache: false
+      # setup-go keeps one cache for all jobs of a Go version, and the first
+      # job that ends fills it, mostly one without -race. The race builds of
+      # the dependencies (SQLite above all) need a cache of their own.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: race-${{ matrix.part == 'rest' && 'rest' || 'split' }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+      - name: vet and build (every module)
+        if: matrix.part == 'rest'
+        run: make vet build
+      - name: test
+        run: make test-part PART="${{ matrix.part }}"
+
+  # The parts above are the whole suite.
+  test-parts:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: ${{ matrix.go-version }}
+          go-version: stable
           check-latest: true
           cache-dependency-path: |
             **/go.sum
             go.work.sum
-      # The framework module, the core module and the examples (ADR
-      # 0027): every workspace module in one go invocation, the same
-      # targets a contributor runs (the Makefile's PKGS), so the
-      # modules' packages build and test side by side. The live suite
-      # is never in CI — no keys; it is a release-time manual step.
-      - name: vet (every module)
-        run: make vet
-      - name: test (every module)
-        run: make test
-      - name: test (engine and thread, every Views read verified)
-        run: make views-verify
-      - name: build (every module)
-        run: make build
+      - name: no test is left out
+        run: make test-part-selftest
 
   # The layering guard (scripts/check-layering.sh): no package of the
   # workspace, tests included, imports the platform
@@ -131,15 +158,10 @@ jobs:
             go.work.sum
       - name: test (every module, WEFT_MODEL_REQUESTS=deny)
         run: make offline
-      - name: out-of-module journal store (Suite and Kill through the public API)
-        run: make extstore
 
-  # The fuzz gate (ADR 0017): every Fuzz* target of the core module
-  # and of the journal (its decoders, the engine's signed decisions and
-  # grant predicates) runs for FUZZTIME on stable Go. Not under -race
-  # (the seeds already run under -race in `test`). A crasher fails the
-  # job and its input is uploaded so the fix PR can commit it as a seed.
-  fuzz:
+  # The out-of-module journal store: weft's store contract through the
+  # public API alone.
+  extstore:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -150,15 +172,36 @@ jobs:
           cache-dependency-path: |
             **/go.sum
             go.work.sum
-      - name: fuzz (core module, 10s per target)
-        run: make fuzz
-      - name: fuzz (journal, 10s per target)
-        run: make fuzz-journal
+      - name: out-of-module journal store (Suite and Kill through the public API)
+        run: make extstore
+
+  # The fuzz gate (ADR 0017): every Fuzz* target of the core module
+  # and of the journal (its decoders, the engine's signed decisions and
+  # grant predicates) runs for FUZZTIME on stable Go. Not under -race
+  # (the seeds already run under -race in `test`). A crasher fails the
+  # job and its input is uploaded so the fix PR can commit it as a seed.
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz, fuzz-journal]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: |
+            **/go.sum
+            go.work.sum
+      - name: fuzz (10s per target)
+        run: make ${{ matrix.target }}
       - name: upload crashers
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: fuzz-crashers
+          name: crashers-${{ matrix.target }}
           path: |
             core/testdata/fuzz
             journal/**/testdata/fuzz

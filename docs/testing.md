@@ -20,10 +20,10 @@ the first Go run, and CI's shared runners are slower.
 | Vet | `make vet` | yes (`test` job) | — | yes | < 1 |
 | Lint | `make lint` | yes (`lint` job) | — | yes | < 1 (cached) |
 | Vet + lint + layering + the race suite | `make check` (`vet lint layering test views-verify`) | the same targets, as separate jobs | — | yes | ~10 (with `views-verify`) |
-| Engine and thread suites, every Views read verified, `-race` | `make views-verify` | yes (`test` job) | — | yes | ~7 (measured on a loaded machine, 2026-12-14) |
-| Unit + contract + examples, `-race` | `make test` | yes (`test` job, Go 1.26.x and stable) | — | yes | ~2.3 |
+| Engine and thread suites, every Views read verified, `-race` | `make views-verify` | yes (`test` jobs, in parts) | — | yes | ~7 (measured on a loaded machine, 2026-12-14) |
+| Unit + contract + examples, `-race` | `make test` | yes (`test` jobs, in parts, Go 1.26.x and stable) | — | yes | ~2.3 |
 | Offline kill switch | `make offline` | yes (`offline` job) | — | yes | ~1 |
-| Out-of-module journal store | `make extstore` | yes (`offline` job) | — | yes | < 1 |
+| Out-of-module journal store | `make extstore` | yes (`extstore` job) | — | yes | < 1 |
 | Fuzz, core | `make fuzz` | yes (`fuzz` job) | — | yes | ~1.2 |
 | API compatibility | `make apidiff-all` | yes (`apidiff` job, with `apidiff-selftest`) | — | yes | < 1 |
 | Generated facades | `make generate` + `git status` | via `TestFacadesAreComplete` in `make test` | — | yes | < 1 |
@@ -34,6 +34,7 @@ the first Go run, and CI's shared runners are slower.
 | The arena | `make check-dev` in `../weft-arena` | no (separate repo) | — | by hand; not for format 8 yet (§9) | not timed |
 | Journal suites, the journal exit gate | `go test -race -count=5 -cpu 1,2,4 -timeout 90m ./journal/... ./internal/engine/...` (one pass is in `make test`) | one pass, in `make test` | — | yes | not timed since the move (§10) |
 | Fuzz, journal | `make fuzz-journal` | yes (`fuzz` job) | — | yes | ~2 |
+| CI's parts are the whole suite | `make test-part-selftest` | yes (`test-parts` job) | — | yes | < 1 |
 
 CI (`ci.yml`) runs on every push to `main` and on every pull request.
 The platform's gates (its server, store and CLI) are weftbase's
@@ -81,9 +82,13 @@ The target puts `$(go env GOPATH)/bin` at the end of `PATH`, so a
 fail every import with "could not load export data" when the Go
 toolchain is newer than the linter.
 
-**When it runs.** On every push. CI's `test` job runs `make vet`,
-`make test`, then `make build`, under Go
-1.26.x and stable. The `lint` job runs golangci-lint per module.
+**When it runs.** On every push. CI's `test` jobs run `make vet build` and
+the race suites under Go 1.26.x and stable, side by side in parts
+(`make test-part PART="./thread 1/3"`): `internal/engine` and `thread` are
+split by test name, and `PART=rest` is every other package. A part builds its
+tests once and runs them with and without `WEFT_VIEWS_VERIFY=1`, so the parts
+together are `make test` and `make views-verify`. The list of parts is in
+`ci.yml`; `make test-part-selftest` fails when it leaves a test out. The `lint` job runs golangci-lint per module.
 
 **Measured** (2026-11-13, `-race -count=1`, an idle machine): `make test`
 138 s of wall clock. `make test` passes `-timeout 20m`, the value CI
@@ -480,7 +485,7 @@ root module, so `make test` runs them with everything else. Their suites:
 | Out-of-module store | `make extstore` (`internal/testdata/extstore`) | a store outside the module implements `journal.Store` through the public API alone and passes `Suite` and `Kill`, process rows included (§11) |
 | Fuzz | `make fuzz-journal` | the canonical encoders and the decoders of envelopes, headers, export lines, hashes and times; the engine's signed decisions and grant predicates |
 
-**Views verify mode.** With `WEFT_VIEWS_VERIFY=1` set when an `engine.Views` is built, every read through it also reads the session from seq 0, folds it, and panics when the view it served differs. `make views-verify` runs the engine and thread suites that way, and `make check` and CI's `test` job run it.
+**Views verify mode.** With `WEFT_VIEWS_VERIFY=1` set when an `engine.Views` is built, every read through it also reads the session from seq 0, folds it, and panics when the view it served differs. `make views-verify` runs the engine and thread suites that way, and `make check` and CI's `test` jobs run it.
 
 **The re-exec child.** A process row runs the test binary itself as
 the second process (`-test.run=^$`): the package's `TestMain` calls
