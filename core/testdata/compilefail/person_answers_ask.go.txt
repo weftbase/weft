@@ -1,0 +1,10 @@
+// want: cannot use core.AskApprover() (value of struct type core.Verdict) as core.Decision value in argument to res.Resume
+
+// A person answers a waiting call with a Decision: "ask" is not one.
+package fixture
+
+import "github.com/weftbase/weft/core"
+
+var _ = func(res *core.RunResult) core.RunOption {
+	return res.Resume(core.AskApprover())
+}

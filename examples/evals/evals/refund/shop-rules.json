@@ -1,0 +1,22 @@
+{
+  "weft_case": 1,
+  "title": "The researcher finds a rule",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "search_rules": [
+      {"result": "Everything can be sent back within 47 days."}
+    ]
+  },
+  "turns": [
+    {
+      "user": "How long do the rules give me to send something back?",
+      "checks": {
+        "calls": [{"tool": "search_rules", "times": "any"}],
+        "answer_has": ["47"]
+      }
+    }
+  ],
+  "checks": {
+    "never_calls": ["refund"]
+  }
+}

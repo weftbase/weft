@@ -1,0 +1,14 @@
+// want: cannot use core.ApproveToolCall(call.ID) (value of struct type core.Decision) as core.Verdict value in return statement
+
+// A rule answers with a Verdict: a person's Decision is not one.
+package fixture
+
+import (
+	"context"
+
+	"github.com/weftbase/weft/core"
+)
+
+var _ = func(ctx context.Context, call core.ToolCallPart) core.Verdict {
+	return core.ApproveToolCall(call.ID)
+}

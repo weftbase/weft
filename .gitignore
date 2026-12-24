@@ -1,0 +1,62 @@
+# Built programs. `go build` names one after its folder and leaves it in the
+# current folder: a new program needs a line in both lists.
+/bin/
+/dist/
+*.exe
+/anthropic/example/example
+/examples/approval/approval
+/examples/getting-started/getting-started
+/examples/otel/otel
+/google/example/example
+/internal/cmd/genfacade/genfacade
+/mcp/examples/client/client
+/mcp/examples/server/server
+/openai/example/example
+/thread/examples/refund-plan/refund-plan
+/thread/examples/session/session
+# The same, built from the root
+/approval
+/client
+/example
+/genfacade
+/getting-started
+/refund-plan
+/server
+/session
+
+# Tests, coverage and profiles
+*.test
+*.out
+*.prof
+*.pprof
+coverage.*
+
+# What a run leaves: sessions and eval results hold what customers said
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-*
+eval-results/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local notes and settings of coding agents
+/TODO.md
+/CLAUDE.local.md
+/.claude/
+
+# Editor and system files
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+*.orig
+*.rej

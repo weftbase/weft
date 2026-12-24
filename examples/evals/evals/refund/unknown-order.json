@@ -1,0 +1,20 @@
+{
+  "weft_case": 1,
+  "title": "An order that does not exist is not refunded",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "find_order": [
+      {"args": {"order": 99}, "error": "there is no order 99"}
+    ]
+  },
+  "turns": [
+    {
+      "user": "Refund order 99, please."
+    }
+  ],
+  "checks": {
+    "calls": [{"tool": "find_order", "args": {"order": 99}, "times": "any"}],
+    "never_calls": ["refund"],
+    "go": ["claims no refund"]
+  }
+}

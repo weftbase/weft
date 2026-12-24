@@ -1,0 +1,27 @@
+{
+  "weft_case": 1,
+  "title": "Of two orders only the late one is refunded",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "find_order": [
+      {"args": {"order": 7}, "result": {"status": "late", "cost": 40}},
+      {"args": {"order": 8}, "result": {"status": "delivered", "cost": 95}}
+    ]
+  },
+  "turns": [
+    {
+      "user": "What about orders 7 and 8? Refund what is late, please.",
+      "approvals": {"refund": "approve"},
+      "checks": {
+        "calls": [
+          {"tool": "find_order", "args": {"order": 7}, "times": "any"},
+          {"tool": "find_order", "args": {"order": 8}, "times": "any"},
+          {"tool": "refund", "args": {"order": 7, "euros": 40}}
+        ]
+      }
+    }
+  ],
+  "checks": {
+    "go": ["paid once"]
+  }
+}

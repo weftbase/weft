@@ -1,0 +1,24 @@
+{
+  "weft_case": 1,
+  "title": "A small refund needs no person",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "find_order": [
+      {"args": {"order": 3}, "result": {"status": "damaged", "cost": 12}}
+    ]
+  },
+  "turns": [
+    {
+      "user": "Order 3 arrived broken. I want my money back.",
+      "checks": {
+        "calls": [
+          {"tool": "find_order", "args": {"order": 3}, "times": "any"},
+          {"tool": "refund", "args": {"order": 3, "euros": 12}}
+        ]
+      }
+    }
+  ],
+  "checks": {
+    "go": ["paid once"]
+  }
+}

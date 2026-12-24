@@ -1,0 +1,31 @@
+name: Soak
+
+# The race soak: thread on the journal engine and the journal itself
+# (engine, stores, conformance and kill suites) ten times over under
+# the race detector — the kill matrix, the lease and inbox races and
+# the pool's scheduling tests are the ones a single pass can miss a
+# flake in. Too slow for every push, so it runs nightly and on demand;
+# `make soak` is the same run locally.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: |
+            **/go.sum
+            go.work.sum
+      - name: soak (thread, journal; -race -count=10)
+        run: make soak

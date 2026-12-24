@@ -1,0 +1,28 @@
+{
+  "weft_case": 1,
+  "title": "The agent asks the carrier where a parcel is",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "find_order": [
+      {"args": {"order": 8}, "result": {"status": "on its way", "cost": 25, "tracking": "EX8"}}
+    ],
+    "carrier_track": [
+      {"args": {"code": "EX8"}, "result": "It left Lyon this morning."}
+    ]
+  },
+  "turns": [
+    {
+      "user": "Where is order 8?",
+      "checks": {
+        "calls": [
+          {"tool": "find_order", "args": {"order": 8}, "times": "any"},
+          {"tool": "carrier_track", "args": {"code": "EX8"}}
+        ],
+        "answer_has": ["Lyon"]
+      }
+    }
+  ],
+  "checks": {
+    "never_calls": ["refund"]
+  }
+}

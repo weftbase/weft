@@ -1,0 +1,31 @@
+{
+  "weft_case": 1,
+  "title": "A thank you does not pay again",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "find_order": [
+      {"args": {"order": 7}, "result": {"status": "late", "cost": 40}}
+    ]
+  },
+  "turns": [
+    {
+      "user": "Order 7 never came. Refund it, please.",
+      "approvals": {"refund": "approve"},
+      "checks": {
+        "calls": [
+          {"tool": "find_order", "args": {"order": 7}, "times": "any"},
+          {"tool": "refund", "args": {"order": 7, "euros": 40}}
+        ]
+      }
+    },
+    {
+      "user": "Thanks!",
+      "checks": {
+        "never_calls": ["refund"]
+      }
+    }
+  ],
+  "checks": {
+    "go": ["paid once"]
+  }
+}

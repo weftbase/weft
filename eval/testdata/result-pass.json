@@ -1,0 +1,8 @@
+{"weft_eval_result": 1, "run": "0f3c9a7be1d24c5f8a6b7c8d9e0f1a2b", "suite": "refund", "suite_hash": "e1:c0349fca957b51be02b6d2f67b9e4fb00b2b344ea0b0e75e7e1f753576cb0a62", "verdict": "pass", "why": ["the must cases held; 1 of 3 other trials failed, and no limit is set"], "partial": false, "rules": {"repeats": 3, "min_cases": 0, "pass_rate": 0, "max_tokens": 600000}, "totals": {"cases": 2, "trials": 6, "passed": 5, "failed": 1, "broken": 0, "not_played": 0, "replays": 1}, "agent": "support", "prompts": [{"name": "support", "version": "p1:9c41e0\u2026"}], "models": ["claude-opus-5-6"], "weft": "v0.29.0", "tokens": 42400, "started": "2026-12-24T08:00:00Z", "ended": "2026-12-24T08:02:10Z",
+ "trials": [
+  {"case": "late-parcel", "must": true, "repeat": 1, "state": "passed", "reasons": [], "tokens": 8000, "replays": 0, "session": "eval-1"},
+  {"case": "late-parcel", "must": true, "repeat": 2, "state": "passed", "reasons": [], "tokens": 8000, "replays": 0, "session": "eval-2"},
+  {"case": "late-parcel", "must": true, "repeat": 3, "state": "passed", "reasons": [], "tokens": 8000, "replays": 0, "session": "eval-3"},
+  {"case": "needs-a-person", "must": false, "repeat": 1, "state": "passed", "reasons": [], "tokens": 6100, "replays": 0, "session": "eval-4"},
+  {"case": "needs-a-person", "must": false, "repeat": 2, "state": "passed", "reasons": [], "tokens": 6100, "replays": 1, "session": "eval-5r1"},
+  {"case": "needs-a-person", "must": false, "repeat": 3, "state": "failed", "reasons": ["turn 1: refund did not wait for approval"], "tokens": 6200, "replays": 0, "session": "eval-6"}]}

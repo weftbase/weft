@@ -1,0 +1,1 @@
+{"flags":{"a":"b","require_signed":"true"},"fork_of":{"hash":"h1:abababababababababababababababababababababababababababababababab","id":"r7","seq":7,"session":"s_00"},"format":8,"gen":"g_02","id":"s_02","id_scheme":"i1","key_ref":"salt/2","lineage":{"parent_session":"s_00","parent_step":"m1.c1","root_session":"s_00"},"namespace":"tenant-a"}

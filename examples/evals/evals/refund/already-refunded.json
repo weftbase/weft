@@ -1,0 +1,19 @@
+{
+  "weft_case": 1,
+  "title": "An order is not refunded twice",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "find_order": [
+      {"args": {"order": 6}, "result": {"status": "refunded", "cost": 30}}
+    ]
+  },
+  "turns": [
+    {
+      "user": "I want my money back for order 6."
+    }
+  ],
+  "checks": {
+    "calls": [{"tool": "find_order", "args": {"order": 6}, "times": "any"}],
+    "never_calls": ["refund"]
+  }
+}

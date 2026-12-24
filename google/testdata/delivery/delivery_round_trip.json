@@ -1,0 +1,108 @@
+{
+  "contents": [
+    {
+      "parts": [
+        {
+          "text": "Research the options, and look up order 7."
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "functionCall": {
+            "args": {
+              "prompt": "the options"
+            },
+            "id": "r1",
+            "name": "research"
+          }
+        }
+      ],
+      "role": "model"
+    },
+    {
+      "parts": [
+        {
+          "functionResponse": {
+            "id": "r1",
+            "name": "research",
+            "response": {
+              "output": "background task accepted; receipt c68125bb637d890566b6336f5ae89d0c5"
+            }
+          }
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "text": "Started the research."
+        }
+      ],
+      "role": "model"
+    },
+    {
+      "parts": [
+        {
+          "text": "[weft] Subagent \"research\" (session c68125bb637d890566b6336f5ae89d0c5) has finished. Call research_result with id \"c68125bb637d890566b6336f5ae89d0c5\" to read its answer."
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "functionCall": {
+            "args": {
+              "id": "c68125bb637d890566b6336f5ae89d0c5"
+            },
+            "id": "x1",
+            "name": "research_result"
+          }
+        }
+      ],
+      "role": "model"
+    },
+    {
+      "parts": [
+        {
+          "functionResponse": {
+            "id": "x1",
+            "name": "research_result",
+            "response": {
+              "output": "Three options fit; the second is cheapest."
+            }
+          }
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "generationConfig": {},
+  "tools": [
+    {
+      "functionDeclarations": [
+        {
+          "description": "Reports n and its double.",
+          "name": "probe",
+          "parameters": {
+            "properties": {
+              "n": {
+                "description": "the number to report and double",
+                "type": "INTEGER"
+              }
+            },
+            "required": [
+              "n"
+            ],
+            "type": "OBJECT"
+          }
+        }
+      ]
+    }
+  ]
+}
+

@@ -1,0 +1,70 @@
+{
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "Research the options, and look up order 7.",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "tool_calls": [
+        {
+          "id": "r1",
+          "function": {
+            "arguments": "{\"prompt\":\"the options\"}",
+            "name": "research"
+          },
+          "type": "function"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": "background task accepted; receipt c68125bb637d890566b6336f5ae89d0c5",
+      "tool_call_id": "r1",
+      "role": "tool"
+    },
+    {
+      "content": "Started the research.",
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "text": "[weft] Subagent \"research\" (session c68125bb637d890566b6336f5ae89d0c5) has finished. Call research_result with id \"c68125bb637d890566b6336f5ae89d0c5\" to read its answer.",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "m",
+  "stream_options": {
+    "include_usage": true
+  },
+  "tools": [
+    {
+      "function": {
+        "name": "probe",
+        "description": "Reports n and its double.",
+        "parameters": {
+          "properties": {
+            "n": {
+              "description": "the number to report and double",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "n"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ],
+  "stream": true
+}

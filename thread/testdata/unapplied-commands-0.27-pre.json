@@ -1,0 +1,57 @@
+{
+  "export": "{\"header\":{\"ext\":{\"agent\":\"fixture\",\"created_at\":\"2026-12-19T02:32:29.659Z\",\"key_check\":\"m1:dd735c7f2ee31f1ab55d1c19b029e9aa7b356c21c9842538c4a027574f8027a0\"},\"format\":8,\"gen\":\"63cd218289ccd6178a3bd12fe747e5f0\",\"id\":\"fx\",\"id_scheme\":\"i1\",\"key_ref\":\"thread/s_agriyjge3pv2xbs6lj5s564kgy\"},\"op\":\"create\"}\n",
+  "rows": [
+    {
+      "kind": "message",
+      "dedupe_key": "message:8e243b45afbd7522d6c36158329ba4ac",
+      "from": "thread",
+      "head": {
+        "turn_id": "t:8e243b45afbd7522d6c36158329ba4ac"
+      },
+      "payload": "eyJyb2xlIjoidXNlciIsImNvbnRlbnQiOlt7InR5cGUiOiJ0ZXh0IiwidGV4dCI6ImhlbGxvIn1dfQ=="
+    },
+    {
+      "kind": "steer",
+      "dedupe_key": "steer:cdfc04a09e4c718fe285f79b8f5f6556",
+      "from": "thread",
+      "target": "t:8e243b45afbd7522d6c36158329ba4ac",
+      "head": {},
+      "payload": "eyJyb2xlIjoidXNlciIsImNvbnRlbnQiOlt7InR5cGUiOiJ0ZXh0IiwidGV4dCI6InVzZSB0aGUgY2FuYXJ5In1dfQ=="
+    },
+    {
+      "kind": "grant",
+      "dedupe_key": "grant:35f142a32e47ef23aee0c7dd336abada",
+      "from": "thread",
+      "head": {},
+      "payload": "eyJ0b29sIjoicnVuIn0="
+    },
+    {
+      "kind": "grant_revoke",
+      "dedupe_key": "grant_revoke:0f89d06279a47cdb6eef8e3f7e3253c5",
+      "from": "thread",
+      "target": "g26cca89fe94a98716fd69a728d340963",
+      "head": {}
+    },
+    {
+      "kind": "message",
+      "dedupe_key": "message:e6417798ae15d366b70f5a5d392d7c44",
+      "from": "thread",
+      "head": {
+        "turn_id": "t:e6417798ae15d366b70f5a5d392d7c44"
+      },
+      "payload": "eyJyb2xlIjoidXNlciIsImNvbnRlbnQiOlt7InR5cGUiOiJ0ZXh0IiwidGV4dCI6InNlY29uZCJ9XX0="
+    },
+    {
+      "kind": "cancel",
+      "dedupe_key": "cancel:c54effa6a1badb97d412ca20d9e2ef45",
+      "from": "thread",
+      "target": "t:e6417798ae15d366b70f5a5d392d7c44",
+      "head": {
+        "drop": true
+      }
+    }
+  ],
+  "turn_a": "t:8e243b45afbd7522d6c36158329ba4ac",
+  "turn_b": "t:e6417798ae15d366b70f5a5d392d7c44",
+  "grant": "g26cca89fe94a98716fd69a728d340963"
+}

@@ -1,0 +1,27 @@
+{
+  "weft_case": 1,
+  "title": "The agent goes on with an earlier conversation",
+  "values": {"customer": "Ada"},
+  "history": [
+    {"user": "Where is order 7?"},
+    {"assistant": "I look it up.", "calls": [{"tool": "find_order", "args": {"order": 7}, "result": {"status": "late", "cost": 40}}]},
+    {"assistant": "Order 7 is late. What would you like to do?"}
+  ],
+  "tools": {
+    "find_order": [
+      {"args": {"order": 7}, "result": {"status": "late", "cost": 40}}
+    ]
+  },
+  "turns": [
+    {
+      "user": "Refund it, please.",
+      "approvals": {"refund": "approve"},
+      "checks": {
+        "calls": [{"tool": "refund", "args": {"order": 7, "euros": 40}}]
+      }
+    }
+  ],
+  "checks": {
+    "go": ["paid once"]
+  }
+}

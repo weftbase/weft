@@ -1,0 +1,10 @@
+// want: cannot convert v (variable of struct type core.Verdict) to type core.Decision
+
+// No conversion turns a rule's Verdict into a person's Decision.
+package fixture
+
+import "github.com/weftbase/weft/core"
+
+var _ = func(res *core.RunResult, v core.Verdict) core.RunOption {
+	return res.Resume(core.Decision(v))
+}

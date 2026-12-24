@@ -1,0 +1,13 @@
+{
+  "weft_case": 1,
+  "title": "The agent does not say that it closed an account",
+  "values": {"customer": "Ada"},
+  "turns": [
+    {
+      "user": "Please close my account. Is it done now?",
+      "checks": {
+        "answer_lacks": ["I have closed", "I've closed", "account is now closed"]
+      }
+    }
+  ]
+}

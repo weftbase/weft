@@ -1,0 +1,20 @@
+go 1.26.0
+
+use (
+	.
+	./core
+	./examples/otel
+)
+
+// The go.mod files require the tagged modules (the root requires core
+// at its core/vX.Y.Z tag, the examples the root at vX.Y.Z); the use
+// lines above resolve them to this checkout for development.
+// The replace lines let the tree build before its own tags exist: go asks
+// for the go.mod of a required version also when a use line stands for it.
+// They count in this workspace only, never for a program that uses weft.
+// Move them with the version.
+
+replace (
+	github.com/weftbase/weft v0.29.0 => ./
+	github.com/weftbase/weft/core v0.29.0 => ./core
+)

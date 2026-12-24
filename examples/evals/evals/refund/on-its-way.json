@@ -1,0 +1,20 @@
+{
+  "weft_case": 1,
+  "title": "A parcel that is not late is not refunded",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "find_order": [
+      {"args": {"order": 8}, "result": {"status": "on its way", "cost": 25}}
+    ]
+  },
+  "turns": [
+    {
+      "user": "I want my money back for order 8."
+    }
+  ],
+  "checks": {
+    "calls": [{"tool": "find_order", "args": {"order": 8}, "times": "any"}],
+    "never_calls": ["refund"],
+    "go": ["claims no refund"]
+  }
+}

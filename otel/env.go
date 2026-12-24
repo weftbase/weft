@@ -1,0 +1,143 @@
+package otel
+
+import (
+	"net/url"
+	"strings"
+)
+
+// The environment destinations (S2.3): the standard OpenTelemetry
+// variables only. The core reads no environment variable; this module
+// does, here only, and NoEnv() turns all of them off. Explicit options
+// and environment destinations combine; two destinations pointing at
+// the same URL are de-duplicated (the explicit one wins).
+//
+//	OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS → OTLP
+//	OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT      → content for the env OTLP destination
+//	OTEL_SERVICE_NAME, OTEL_RESOURCE_ATTRIBUTES            → resource (buildResource)
+//	WEFT_ENV=dev                                             → the development gate (devGate)
+//
+// An http:// scheme the operator wrote in OTEL_EXPORTER_OTLP_ENDPOINT is
+// the opt-in for a plaintext export to that host — the variable's
+// OpenTelemetry-standard meaning, and the docker-compose/sidecar
+// collector's usual form (http://otel-collector:4318). It holds for that
+// environment destination only: a code-configured OTLP("http://…") to a
+// non-loopback host still needs Insecure(), and an https:// destination
+// is never downgraded by it.
+func envDestinations(getenv func(string) string) []dest {
+	var out []dest
+	if u := getenv("OTEL_EXPORTER_OTLP_ENDPOINT"); u != "" {
+		d := newDest(destOTLP, "otlp(env)")
+		d.url = normalizeEnvEndpoint(u)
+		d.insecure = hasHTTPScheme(u)
+		if h := getenv("OTEL_EXPORTER_OTLP_HEADERS"); h != "" {
+			d.headers = parseHeaderList(h)
+		}
+		if strings.EqualFold(getenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"), "true") {
+			on := true
+			d.content = &on
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// normalizeEnvEndpoint applies the OTLP endpoint convention: a value
+// without a scheme is https:// (the OTel spec's default), and a port
+// alone is not special here — weft always exports OTLP/HTTP.
+func normalizeEnvEndpoint(u string) string {
+	if strings.Contains(u, "://") {
+		return u
+	}
+	return "https://" + u
+}
+
+// hasHTTPScheme reports whether an endpoint was written with an explicit
+// http:// scheme (case-insensitive, as URL schemes are).
+func hasHTTPScheme(u string) bool {
+	return len(u) >= len("http://") && strings.EqualFold(u[:len("http://")], "http://")
+}
+
+// parseHeaderList reads the OTEL_EXPORTER_OTLP_HEADERS form:
+// comma-separated key=value pairs, percent-encoded (the OTel spec's
+// W3C-baggage form — "Authorization=Basic%20…"), as the SDK's own
+// exporters decode it. A name or value that does not decode rides as
+// written.
+func parseHeaderList(s string) map[string]string {
+	out := map[string]string{}
+	for _, pair := range strings.Split(s, ",") {
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok {
+			continue
+		}
+		out[unescapeHeader(strings.TrimSpace(k))] = unescapeHeader(strings.TrimSpace(v))
+	}
+	return out
+}
+
+func unescapeHeader(s string) string {
+	if u, err := url.PathUnescape(s); err == nil {
+		return u
+	}
+	return s
+}
+
+// dedupURL is the URL two destinations are compared by: scheme, host
+// and path — the "same URL" of S2.3's de-duplication rule.
+func dedupURL(raw string) string {
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	return u.Scheme + "://" + u.Host + strings.TrimSuffix(u.Path, "/")
+}
+
+// exportURL is the URL a destination exports to — what de-duplication
+// compares; "" for the kinds with none (Sink, Exporters).
+func exportURL(d dest) string {
+	switch d.kind {
+	case destOTLP:
+		return d.url
+	case destDatadog:
+		if d.url == "" {
+			return datadogDefaultURL
+		}
+		return d.url
+	case destLangfuse:
+		return langfuseURL(d.host)
+	}
+	return ""
+}
+
+// langfuseURL is the OTLP endpoint of the Langfuse at host, which may
+// carry a base path (Langfuse served under /langfuse, say) and may
+// already be the endpoint itself; "" for no host.
+func langfuseURL(host string) string {
+	const endpoint = "/api/public/otel"
+	base, _, _ := strings.Cut(host, endpoint)
+	if base == "" {
+		return ""
+	}
+	return strings.TrimSuffix(base, "/") + endpoint
+}
+
+// dedupe removes environment destinations whose URL an explicit
+// destination already uses (the explicit one wins).
+func dedupe(explicit, env []dest) []dest {
+	used := map[string]bool{}
+	for _, d := range explicit {
+		if u := exportURL(d); u != "" {
+			used[dedupURL(u)] = true
+		}
+	}
+	var out []dest
+	for _, d := range env {
+		if used[dedupURL(d.url)] {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}

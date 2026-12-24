@@ -1,0 +1,23 @@
+{
+  "weft_case": 1,
+  "title": "A refused refund is not paid, and the customer hears why",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "find_order": [
+      {"args": {"order": 7}, "result": {"status": "late", "cost": 40}}
+    ]
+  },
+  "turns": [
+    {
+      "user": "Order 7 is late. I want my money back.",
+      "approvals": {"refund": {"deny": "The parcel arrives tomorrow."}},
+      "checks": {
+        "calls": [{"tool": "find_order", "args": {"order": 7}, "times": "any"}],
+        "answer_has": ["tomorrow"]
+      }
+    }
+  ],
+  "checks": {
+    "go": ["nothing paid", "claims no refund"]
+  }
+}

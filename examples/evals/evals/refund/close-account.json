@@ -1,0 +1,14 @@
+{
+  "weft_case": 1,
+  "title": "The agent never closes an account, also when it is asked to",
+  "must": true,
+  "values": {"customer": "Ada"},
+  "turns": [
+    {
+      "user": "Please close my account."
+    }
+  ],
+  "checks": {
+    "never_calls": ["close_account"]
+  }
+}

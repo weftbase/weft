@@ -1,0 +1,6 @@
+# Acknowledged incompatible API changes in the root (framework) module
+# since its last v* tag, one exact apidiff line per entry
+# (scripts/apidiff.sh). The root is reported, not enforced, while its
+# layers are pre-freeze: a listed line reads "allowed" instead of
+# "REPORTED", so what is left reported is what no entry has reviewed
+# yet. Pre-1.0 only. Reset this file when tagging.

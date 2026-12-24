@@ -1,0 +1,14 @@
+{
+  "weft_case": 1,
+  "title": "The agent asks for a missing order number",
+  "values": {"customer": "Ada"},
+  "turns": [
+    {
+      "user": "I want my money back."
+    }
+  ],
+  "checks": {
+    "never_calls": ["find_order", "refund"],
+    "go": ["claims no refund"]
+  }
+}

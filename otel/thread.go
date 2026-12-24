@@ -1,0 +1,116 @@
+package otel
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"go.opentelemetry.io/otel/attribute"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+)
+
+// errThreadBody names a thread record a destination dropped because it
+// could not read its body to shape its content.
+var errThreadBody = errors.New("thread record body unreadable: dropped rather than sent unshaped")
+
+// threadContentKey is the body key the content fields ride under.
+const threadContentKey = "content"
+
+// stripThread removes a thread record's content object and marks the
+// record stripped — what a content-off destination receives. A body
+// that does not parse as an object is dropped (reported false) unless
+// the record says it carries no content: it could hold content this
+// chain cannot find.
+func (p *destProc) stripThread(clone *sdklog.Record) (keep bool) {
+	body := clone.Body()
+	if body.Type() != attribute.STRING {
+		return threadContentMark(clone) == "none"
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body.AsString()), &m); err != nil {
+		return threadContentMark(clone) == "none"
+	}
+	if _, ok := m[threadContentKey]; !ok {
+		return true
+	}
+	delete(m, threadContentKey)
+	b, err := json.Marshal(m)
+	if err != nil {
+		return false
+	}
+	clone.SetBody(attribute.StringValue(string(b)))
+	setAttr(clone, attrContentKey, attribute.StringValue(contentStripped))
+	return true
+}
+
+// shapeThread applies the destination's Redact then MaxBytes to each
+// content string of a thread record (ContentThread), recording a cut as
+// weft.content.truncated_bytes. Redact runs on the caller's goroutine;
+// a panic falls back to the stripped shape, counted as the
+// destination's drop — the content never leaves unredacted.
+func (p *destProc) shapeThread(clone *sdklog.Record) (keep bool) {
+	defer func() {
+		if v := recover(); v != nil {
+			keep = p.stripThread(clone)
+			if keep { // not kept, the caller counts it dropped
+				p.drops.dropped(1, fmt.Errorf("content redaction panicked (%T): the thread record was exported stripped", v))
+			}
+		}
+	}()
+	cfg := p.contentC
+	if cfg.Redact == nil && cfg.MaxBytes == Unlimited {
+		return true
+	}
+	if cfg.MaxBytes == 0 {
+		cfg.MaxBytes = 32 << 10
+	}
+	body := clone.Body()
+	if body.Type() != attribute.STRING {
+		return true
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body.AsString()), &m); err != nil {
+		return p.stripThread(clone)
+	}
+	raw, ok := m[threadContentKey]
+	if !ok {
+		return true
+	}
+	var content map[string]string
+	if err := json.Unmarshal(raw, &content); err != nil {
+		return p.stripThread(clone)
+	}
+	cut := 0
+	for k, v := range content {
+		s, n := shapeString(v, ContentThread, cfg.Redact, cfg.MaxBytes)
+		content[k] = s
+		cut += n
+	}
+	cb, err := json.Marshal(content)
+	if err != nil {
+		return p.stripThread(clone)
+	}
+	m[threadContentKey] = cb
+	b, err := json.Marshal(m)
+	if err != nil {
+		return p.stripThread(clone)
+	}
+	clone.SetBody(attribute.StringValue(string(b)))
+	if cut > 0 {
+		addAttr(clone, attrTruncated, attribute.Int64Value(int64(cut)))
+	}
+	return true
+}
+
+// threadContentMark is the record's weft.content value.
+func threadContentMark(r *sdklog.Record) string {
+	var v string
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		if string(kv.Key) == attrContentKey {
+			v = kv.Value.AsString()
+			return false
+		}
+		return true
+	})
+	return v
+}

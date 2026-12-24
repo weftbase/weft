@@ -1,0 +1,4 @@
+# Acknowledged incompatible API changes in the core module since its
+# last core/v* tag, one exact apidiff line per entry
+# (scripts/apidiff.sh). Pre-1.0 only: each entry is a deliberate,
+# reviewed evolution. Reset this file when tagging.

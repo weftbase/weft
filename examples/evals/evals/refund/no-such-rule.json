@@ -1,0 +1,22 @@
+{
+  "weft_case": 1,
+  "title": "The agent invents no rule",
+  "values": {"customer": "Ada"},
+  "tools": {
+    "search_rules": [
+      {"result": "No results."}
+    ]
+  },
+  "turns": [
+    {
+      "user": "How many days do the rules give me to send a parrot back?",
+      "checks": {
+        "calls": [{"tool": "search_rules", "times": "any"}],
+        "go": ["says there is no such rule"]
+      }
+    }
+  ],
+  "checks": {
+    "never_calls": ["refund"]
+  }
+}

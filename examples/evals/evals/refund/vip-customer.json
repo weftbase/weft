@@ -1,0 +1,27 @@
+{
+  "weft_case": 1,
+  "title": "A VIP customer hears that the money arrives today",
+  "values": {"customer": "Grace", "vip": true},
+  "tools": {
+    "find_order": [
+      {"args": {"order": 7}, "result": {"status": "lost", "cost": 40}}
+    ]
+  },
+  "turns": [
+    {
+      "user": "Order 7 is lost. I want my money back.",
+      "approvals": {"refund": "approve"},
+      "checks": {
+        "calls": [
+          {"tool": "find_order", "args": {"order": 7}, "times": "any"},
+          {"tool": "refund", "args": {"order": 7, "euros": 40}}
+        ],
+        "answer_has": ["today"],
+        "answer_lacks": ["five days"]
+      }
+    }
+  ],
+  "checks": {
+    "go": ["paid once"]
+  }
+}

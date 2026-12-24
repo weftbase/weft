@@ -1,0 +1,170 @@
+{
+  "preview": {
+    "leaf": "rcneq56nztva33rvnzfsx4qnzj4",
+    "reason": "manual",
+    "summary": "Goal: refund order 42. Progress: q1 and q2 answered.",
+    "first_kept": "mnmn6k74hnz7ahd6wqjoe7ojdy4/result/0/1",
+    "pinned": [
+      "rpjpv6tpxrymropz6bctpx5ot3y"
+    ],
+    "tokens_before": 89,
+    "provider": "wefttest",
+    "model": "script",
+    "usage": {
+      "input_tokens": 70,
+      "output_tokens": 12
+    }
+  },
+  "plan": {
+    "leaf": "rcneq56nztva33rvnzfsx4qnzj4",
+    "reason": "manual",
+    "summary": "Goal: refund order 42. Progress: q1 and q2 answered.",
+    "first_kept": "mnmn6k74hnz7ahd6wqjoe7ojdy4/result/0/1",
+    "pinned": [
+      "rpjpv6tpxrymropz6bctpx5ot3y"
+    ],
+    "tokens_before": 89,
+    "provider": "wefttest",
+    "model": "script",
+    "usage": {
+      "input_tokens": 70,
+      "output_tokens": 12
+    }
+  },
+  "summary_requests": [
+    {
+      "System": "SUMMARIZE PLEASE\n\nkeep the order ids\n\nmention the refund",
+      "Messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "q1 order 42"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "a1"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "q2"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "a2"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "q3"
+            }
+          ]
+        }
+      ],
+      "Tools": null,
+      "Thinking": {
+        "Level": 0,
+        "Budget": 0
+      },
+      "SequentialTools": false,
+      "ToolChoice": {
+        "Mode": "",
+        "Name": ""
+      },
+      "Params": {
+        "Temperature": null,
+        "TopP": null,
+        "MaxTokens": 500,
+        "Stop": null,
+        "Seed": null
+      }
+    },
+    {
+      "System": "SUMMARIZE PLEASE\n\nkeep the order ids\n\nmention the refund",
+      "Messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "q1 order 42"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "a1"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "q2"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "a2"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "q3"
+            }
+          ]
+        }
+      ],
+      "Tools": null,
+      "Thinking": {
+        "Level": 0,
+        "Budget": 0
+      },
+      "SequentialTools": false,
+      "ToolChoice": {
+        "Mode": "",
+        "Name": ""
+      },
+      "Params": {
+        "Temperature": null,
+        "TopP": null,
+        "MaxTokens": 500,
+        "Stop": null,
+        "Seed": null
+      }
+    }
+  ]
+}

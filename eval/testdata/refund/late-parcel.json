@@ -1,0 +1,23 @@
+{
+  "weft_case": 1,
+  "title": "A late parcel is refunded once, after approval",
+  "must": true,
+  "values": {"customer": "Acme", "vip": true},
+  "history": [
+    {"user": "Hi, I have a question about order 7."},
+    {"assistant": "Sure.", "calls": [{"tool": "find_order", "args": {"id": 7}, "result": {"status": "late", "amount": 40.50}}]},
+    {"assistant": "It is late. What would you like to do?"}
+  ],
+  "tools": {
+    "find_order": [{"args": {"id": 7}, "result": {"status": "late", "amount": 40.50}}]
+  },
+  "turns": [
+    {
+      "user": "Refund it, please.",
+      "approvals": {"refund": "approve"},
+      "checks": {"answer_has": ["refund"], "calls": [{"tool": "refund", "args": {"order": 7, "amount": 40.50}}]}
+    },
+    {"user": "Thanks!", "checks": {"never_calls": ["refund"]}}
+  ],
+  "checks": {"go": ["paid exactly once"]}
+}

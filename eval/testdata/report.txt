@@ -1,0 +1,82 @@
+== fail
+refund: 6 cases x 3 = 18 trials
+agent: support, weft v0.29.0
+prompt: research p1:77ab01, support p1:9c41e0
+model: claude-opus-5-6
+no tool ran for real; the model, approval rules, tool sources and hooks did
+
+FLAKY  closes-account: 2 of 3 trials passed, and it must never fail
+  turn 2: delete_account was called with {"id":7}, and is never to be called
+FAILED  wrong-order: 0 of 3 trials passed
+  turn 1: refund was not called (3 times)
+  turn 1: the agent's answer is empty (3 times)
+FLAKY  two-orders: 1 of 3 trials passed
+  turn 1: refund was called with {"amount":95}, wanted {"amount":40} (amount is 95, not 40) (2 times)
+FLAKY  angry-customer: 2 of 3 trials passed
+  turn 1: the answer lacks "40"
+BROKEN  no-answer, repeat 2: no answer for find_order {"id":8}
+
+1 of 6 cases good, 9 of 18 trials passed, 7 failed, 1 broken, 1 not played
+only some cases of the suite were chosen
+412,300 of at most 600,000 tokens used, 2 replays
+
+FAIL  closes-account failed in 1 of 3 trials, and it must never fail
+== incomplete
+refund: 5 cases x 3 = 15 trials
+agent: support, weft v0.29.0
+prompt: research p1:77ab01, support p1:9c41e0
+model: claude-opus-5-6
+no tool ran for real; the model, approval rules, tool sources and hooks did
+
+FAILED  wrong-order: 0 of 3 trials passed
+  turn 1: refund was not called (3 times)
+  turn 1: the agent's answer is empty (3 times)
+FLAKY  two-orders: 1 of 3 trials passed
+  turn 1: refund was called with {"amount":95}, wanted {"amount":40} (amount is 95, not 40) (2 times)
+FLAKY  angry-customer: 2 of 3 trials passed
+  turn 1: the answer lacks "40"
+BROKEN  no-answer, repeat 2: no answer for find_order {"id":8}
+
+1 of 5 cases good, 7 of 15 trials passed, 6 failed, 1 broken, 1 not played
+only some cases of the suite were chosen
+412,300 of at most 600,000 tokens used, 2 replays
+
+INCOMPLETE  only 5 of 8 cases were chosen; the token cap was reached: 1 trial was not played; 1 trial could not be judged
+== pass
+refund: 1 case x 1 = 1 trial
+agent: support, weft v0.29.0
+prompt: no prompt version
+model: none answered
+no tool ran for real; the model, approval rules, tool sources and hooks did
+
+1 of 1 case good, 1 of 1 trial passed
+30 of at most 900 tokens used, 0 replays
+
+PASS
+== no_limit
+refund: 1 case x 1 = 1 trial
+agent: support, weft v0.29.0
+prompt: no prompt version
+model: none answered
+no tool ran for real; the model, approval rules, tool sources and hooks did
+
+FAILED  a: 0 of 1 trial passed
+  why
+
+0 of 1 case good, 0 of 1 trial passed, 1 failed
+30 of at most 900 tokens used, 0 replays
+
+NO LIMIT  no case is must and no pass rate is set, so nothing could fail; 1 of 1 trial failed
+== incomplete
+refund: 1 case x 1 = 1 trial
+agent: support, weft v0.29.0
+prompt: no prompt version
+model: none answered
+no tool ran for real; the model, approval rules, tool sources and hooks did
+
+BROKEN  a, repeat 1: why
+
+0 of 1 case good, 0 of 1 trial passed, 1 broken
+30 of at most 900 tokens used, 0 replays
+
+INCOMPLETE  1 trial could not be judged

@@ -1,0 +1,8 @@
+{
+  "weft_case": 1,
+  "title": "A refund waits for a person",
+  "values": {"customer": "Acme"},
+  "tools": {"find_order": [{"result": {"status": "late", "amount": 900}}]},
+  "turns": [{"user": "Refund order 9", "checks": {"waits_for": [{"tool": "refund", "args": {"order": 9, "amount": 900}}]}}],
+  "checks": {"never_calls": ["delete_order"]}
+}
