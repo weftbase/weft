@@ -9,6 +9,7 @@ import (
 	"log"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -595,5 +596,106 @@ func TestSignedDecisionAgainWhileItIsApplied(t *testing.T) {
 		if n > 40 { // the follow goes on reading
 			return
 		}
+	}
+}
+
+// Two senders submit one signed decision, and a Worker applies the first
+// one's: the second is told that the decision applied, wherever in its Submit
+// that happens, as a Submit after it is; when the Worker refused the first, the
+// second is told why. Another answer that closed the
+// approval first is still ErrApprovalClosed.
+func TestSignedDecisionOfTwoSenders(t *testing.T) {
+	for name, tc := range map[string]struct {
+		first  func(r *keyRollout) thread.SignedDecision // applied first
+		second func(r *keyRollout) thread.SignedDecision
+		opts   []core.ToolOption
+		want   error
+	}{
+		"same approve": {
+			first:  func(r *keyRollout) thread.SignedDecision { return r.sign(t, rollAlice, core.ApproveToolCall("c1")) },
+			second: func(r *keyRollout) thread.SignedDecision { return r.sign(t, rollAlice, core.ApproveToolCall("c1")) },
+		},
+		"same edit": {
+			first: func(r *keyRollout) thread.SignedDecision {
+				return r.sign(t, rollAlice, core.EditToolCall("c1", []byte(`{"order_id":"8"}`)))
+			},
+			second: func(r *keyRollout) thread.SignedDecision {
+				return r.sign(t, rollAlice, core.EditToolCall("c1", []byte(`{"order_id":"8"}`)))
+			},
+		},
+		"same approve, counted": {
+			first:  func(r *keyRollout) thread.SignedDecision { return r.sign(t, rollAlice, core.ApproveToolCall("c1")) },
+			second: func(r *keyRollout) thread.SignedDecision { return r.sign(t, rollAlice, core.ApproveToolCall("c1")) },
+			opts:   []core.ToolOption{core.RequireApprovers(2)},
+		},
+		"another key's approve": {
+			first:  func(r *keyRollout) thread.SignedDecision { return r.sign(t, rollBob, core.ApproveToolCall("c1")) },
+			second: func(r *keyRollout) thread.SignedDecision { return r.sign(t, rollAlice, core.ApproveToolCall("c1")) },
+			want:   thread.ErrApprovalClosed,
+		},
+		"same edit, refused by the tool": {
+			first: func(r *keyRollout) thread.SignedDecision {
+				return r.sign(t, rollAlice, core.EditToolCall("c1", []byte(`{"order_id":8}`)))
+			},
+			second: func(r *keyRollout) thread.SignedDecision {
+				return r.sign(t, rollAlice, core.EditToolCall("c1", []byte(`{"order_id":8}`)))
+			},
+			want: core.ErrInvalidDecision,
+		},
+		"a deny": {
+			first:  func(r *keyRollout) thread.SignedDecision { return r.sign(t, rollAlice, core.DenyToolCall("c1", "no")) },
+			second: func(r *keyRollout) thread.SignedDecision { return r.sign(t, rollAlice, core.ApproveToolCall("c1")) },
+			want:   thread.ErrApprovalClosed,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raced := false
+			for n := int32(1); n <= 10; n++ {
+				r := newKeyRollout(t, memstore.New(time.Now), tc.opts...)
+				first, second := tc.first(r), tc.second(r)
+				r.submit(t, first, 1)
+				woken, offered := false, false
+				js := &atStep{Store: r.js}
+				var late sync.WaitGroup
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				js.fn = func() {
+					rows, err := r.js.Inbox(t.Context(), r.s.Key(), 0)
+					if err != nil {
+						t.Error(err)
+					}
+					woken, offered = true, len(rows) == 2
+					r.wake(t, r.ahead)
+					if offered {
+						return
+					}
+					late.Go(func() { // the second row, if one comes, needs a wake of its own
+						for ctx.Err() == nil {
+							if rows, _ := r.js.Inbox(t.Context(), r.s.Key(), 0); len(rows) > 0 {
+								if err := workerWake(t.Context(), r.ahead, r.s.Key(), r.def); err != nil {
+									t.Error(err)
+								}
+								return
+							}
+							time.Sleep(time.Millisecond)
+						}
+					})
+				}
+				st := over(t, js, thread.ApproverKeys(mustRing(t, rollAlice, rollBob)), thread.ExternalWorkers())
+				js.n.Store(n)
+				err := st.ToolApproval(second.ApprovalID).Submit(ctx, second, thread.Actor("relay"), thread.WaitApplied())
+				cancel()
+				late.Wait()
+				if !woken {
+					t.Fatalf("Submit made only %d store calls", n-1)
+				}
+				raced = raced || offered
+				if !errors.Is(err, tc.want) || tc.want == nil && err != nil {
+					t.Errorf("applied at store call %d: WaitApplied = %v, want %v", n, err, tc.want)
+				}
+			}
+			if !raced {
+				t.Error("no run had both rows waiting at the wake")
+			}
+		})
 	}
 }

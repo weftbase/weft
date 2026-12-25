@@ -1921,7 +1921,7 @@ func errClaim(f *fx) {
 func errContext(f *fx) {
 	k, _ := f.create("s1")
 	l := f.claim(k, "w1")
-	f.offer(k, "m1", hello)
+	row := f.offer(k, "m1", hello)
 	before := f.stat(k)
 	ctx, cancel := context.WithCancel(f.Context())
 	cancel()
@@ -1939,7 +1939,7 @@ func errContext(f *fx) {
 		"Append_empty": func() error { _, _, err := f.s.Append(ctx, k, c, journal.Batch{}); return err },
 		"Append_consume_twice": func() error {
 			b := batch(f.rec("r1", hello))
-			b.Consume = []uint64{1, 1}
+			b.Consume = []uint64{row.Seq, row.Seq}
 			_, _, err := f.s.Append(ctx, k, c, b)
 			return err
 		},
@@ -2032,21 +2032,24 @@ func erasureRecord(id string) journal.Record {
 var secret = []byte(`{"text":"SSN-123-45-6789"}`)
 
 // seedErasure gives session s1 three records with payloads (the second
-// batch consumes inbox row 1), a consumed and an unconsumed inbox row,
+// batch consumes the first inbox row), a consumed and an unconsumed inbox row,
 // all holding secret, and leaves w1's lease live.
 func (f *fx) seedErasure() (journal.SessionKey, journal.Lease) {
 	f.Helper()
 	k, _ := f.create("s1")
 	l := f.claim(k, "w1")
+	var rows []uint64
 	for _, key := range []string{"m1", "m2"} {
-		if _, err := f.s.Offer(f.Context(), k, journal.InboxMsg{Kind: "message", DedupeKey: key, From: "api",
-			Head: json.RawMessage(`{"input":"SSN-123-45-6789"}`), Payload: secret}); err != nil {
+		row, err := f.s.Offer(f.Context(), k, journal.InboxMsg{Kind: "message", DedupeKey: key, From: "api",
+			Head: json.RawMessage(`{"input":"SSN-123-45-6789"}`), Payload: secret})
+		if err != nil {
 			f.Fatal(err)
 		}
+		rows = append(rows, row.Seq)
 	}
 	f.appendOK(k, journal.AppendCond{Token: l.Token}, batch(f.rec("r1", secret)))
 	b := batch(f.rec("r2", secret), f.rec("r3", secret))
-	b.Consume = []uint64{1}
+	b.Consume = rows[:1]
 	f.appendOK(k, journal.AppendCond{Token: l.Token, After: 1}, b)
 	return k, l
 }
@@ -2064,6 +2067,10 @@ func (f *fx) seedErasure() (journal.SessionKey, journal.Lease) {
 func erasure(f *fx) {
 	k, l := f.seedErasure()
 	before := f.read(k, 0, 0)
+	left := f.inbox(k)
+	if len(left) != 1 {
+		f.Fatalf("inbox before Erase %+v, want one row", left)
+	}
 	f.clk.Add(time.Second)
 	seq, at, err := f.s.Erase(f.Context(), k, erasureRecord("e1"))
 	if err != nil {
@@ -2092,7 +2099,7 @@ func erasure(f *fx) {
 			f.Fatalf("erasure record %+v", e.Record)
 		}
 		in := g.inbox(k)
-		if len(in) != 1 || in[0].Seq != 2 || in[0].DedupeKey != "m2" || in[0].Head != nil || in[0].Payload != nil {
+		if len(in) != 1 || in[0].Seq != left[0].Seq || in[0].DedupeKey != "m2" || in[0].Head != nil || in[0].Payload != nil {
 			f.Fatalf("inbox after Erase %+v", in)
 		}
 	}

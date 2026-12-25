@@ -41,7 +41,7 @@ func (c *countStore) Inbox(cx context.Context, k journal.SessionKey, limit int) 
 // consume, and before a plan that would call the model, write intents,
 // expire a wait or end the turn when an append came since the last read,
 // and before each model answer is appended (its room counts the rows
-// that landed while the model ran); never before each dispatch.
+// that landed while the model ran); once for calls that start together.
 // Scenario A's wake reads it seven times: at the claim, after consuming
 // the message, before the first answer, before its intents, before the
 // second model call, before the second answer, and before the turn end.
@@ -124,7 +124,8 @@ func TestRealConflictLosesHeldAnswer(t *testing.T) {
 	e.wellFormed()
 }
 
-// The inbox is read before each plan, not before each dispatch. A
+// The inbox is read before the intents of calls that start together, not
+// before each dispatch. A
 // cancel that lands while the first of three committed sibling intents is
 // being dispatched does not stop the other two: all three run once and
 // are recorded, then the turn ends `canceled` with no second model call.
@@ -355,7 +356,8 @@ func (c tickClock) Now() time.Time {
 // accepted, but on a clock that moves the time left is always under the
 // budget, so no model call ever fits. The first invocation starts
 // the turn and releases; the next appends nothing and returns
-// ErrPushConfig instead of releasing silently forever.
+// ErrPushConfig instead of releasing silently forever. The session is
+// released and due all the same: a worker with a larger budget takes it.
 func TestPushTimeoutEqualToBudget(t *testing.T) {
 	e := newEnv(t)
 	e.offer("msg1", "refund order 7")
@@ -367,34 +369,51 @@ func TestPushTimeoutEqualToBudget(t *testing.T) {
 	}
 	if err := w.Wake(ctx, e.k); !errors.Is(err, ErrPushConfig) {
 		t.Fatalf("second Wake() = %v, want ErrPushConfig", err)
+	} else if !strings.Contains(err.Error(), "no step fits the budget: a model call needs 3s") {
+		t.Fatalf("second Wake() = %v, want the step named", err)
+	}
+	if st := e.stat(); st.Holder != "" || !st.WakeAt.Equal(e.clk.Now()) {
+		t.Fatalf("stat %+v, want released and due now", st)
+	}
+	if got := strings.Join(shape(e.read()), " "); got != "turn/start" {
+		t.Fatalf("journal %s", got)
 	}
 	if n := sum(e.world.Snapshot().ModelCalls); n != 0 {
 		t.Fatalf("%d model calls", n)
 	}
 }
 
-// A push invocation that releases on the budget without having
-// appended anything returns ErrPushConfig naming the reason, after the
-// release (the session stays due). Each inbox read takes 5 s of a 10 s
-// budget here, so a 6 s model call never fits: the first invocation
-// still starts the turn, and returns nil.
-func TestPushNoStepFits(t *testing.T) {
+// A push invocation that lost its time before a step the budget fits is
+// no error, whatever it wrote: it reports again, and Late when it wrote
+// nothing, and the session stays due. Each inbox read takes 5 s of a 10 s
+// budget here, so a 6 s model call does not fit while the store is that
+// slow; once it is not, the next invocation goes on.
+func TestPushLostItsTime(t *testing.T) {
 	e := newEnv(t)
 	e.offer("msg1", "refund order 7")
 	w := e.pushWorker(ScenarioATools(e.world), nil)
 	w.Store = slowInboxStore{Store: e.store, local: w.Clock.(*ManualClock), d: 5 * time.Second}
-	if err := w.Wake(ctx, e.k); err != nil {
-		t.Fatalf("first Wake() = %v", err)
+	if rep, err := w.WakeReport(ctx, e.k); err != nil || !rep.Again || rep.Late != "" || !rep.Wrote {
+		t.Fatalf("first Wake() = %+v, %v, want again after the turn start", rep, err)
 	}
-	err := w.Wake(ctx, e.k)
-	if !errors.Is(err, ErrPushConfig) || !strings.Contains(err.Error(), "no step fits the budget") {
-		t.Fatalf("second Wake() = %v, want ErrPushConfig: no step fits the budget", err)
+	for range 3 {
+		rep, err := w.WakeReport(ctx, e.k)
+		if err != nil || !rep.Again || rep.Wrote || rep.Late != "a model call needs 6s, 5s left of 10s when the invocation planned" {
+			t.Fatalf("a slow Wake() = %+v, %v, want again and what did not fit", rep, err)
+		}
+		if st := e.stat(); st.Holder != "" || !st.WakeAt.Equal(e.clk.Now()) {
+			t.Fatalf("stat %+v, want released and due now", st)
+		}
 	}
 	if got := strings.Join(shape(e.read()), " "); got != "turn/start" {
 		t.Fatalf("journal %s", got)
 	}
-	if st := e.stat(); st.Holder != "" || !st.WakeAt.Equal(e.clk.Now()) {
-		t.Fatalf("stat %+v, want released and due now", st)
+	w.Store = e.store
+	if rep, err := w.WakeReport(ctx, e.k); err != nil || !rep.Wrote || rep.Late != "" {
+		t.Fatalf("Wake() on the store as it is = %+v, %v, want the model asked", rep, err)
+	}
+	if n := sum(e.world.Snapshot().ModelCalls); n != 1 {
+		t.Fatalf("%d model calls, want 1", n)
 	}
 }
 

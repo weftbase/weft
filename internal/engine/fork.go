@@ -303,7 +303,7 @@ func Fork(ctx context.Context, s journal.Store, origin journal.SessionKey, seq u
 		return journal.Header{}, err
 	}
 	point := recs[seq-1]
-	cs, err := foldCopies(spec.ID, rs)
+	cs, err := foldCopies(spec.ID, seq, rs)
 	if err != nil {
 		return journal.Header{}, err
 	}
@@ -334,11 +334,10 @@ func Fork(ctx context.Context, s journal.Store, origin journal.SessionKey, seq u
 	if err != nil {
 		return journal.Header{}, fmt.Errorf("fork %q: %w", spec.ID, err)
 	}
-	fs, err := FoldSession(h, sequenced(copied)) // as the fork's wake folds it
-	if err != nil {
+	if err := cs.ApplyTail(sequenced(copied)[len(rs):]); err != nil { // as the fork's wake folds it
 		return journal.Header{}, err
 	}
-	x.Reserve, x.OpenTurn = reserveOf(&fs), openTurnOf(&fs)
+	x.Reserve, x.OpenTurn = reserveOf(&cs), openTurnOf(&cs)
 	fh, err := s.Import(ctx, x)
 	if err != nil {
 		return journal.Header{}, fmt.Errorf("fork %q: %w", spec.ID, err)
@@ -457,13 +456,18 @@ func withField(head json.RawMessage, name string, v any) (json.RawMessage, error
 	return journal.CanonicalHead(m)
 }
 
-// foldCopies is the fold of the copies rs in fork id. A copy that
+// foldCopies is the fold of the copies rs in fork id, whose fork point is
+// at seq: as FoldSession folds them, but not finished, so Fork applies the
+// records it writes after them to it (ApplyTail). A copy that
 // breaks the journal's rules is ErrDamaged; one whose fork point splits
 // a model step's calls, ErrBadFork.
-func foldCopies(id string, rs []journal.Record) (State, error) {
-	st, err := Fold(id, sequenced(rs))
-	if err != nil {
+func foldCopies(id string, seq uint64, rs []journal.Record) (State, error) {
+	st := State{journal: id, fork: seq}
+	if err := st.applyAll(sequenced(rs)); err != nil {
 		return State{}, err
+	}
+	if st.editing != "" {
+		return State{}, st.finish() // the copies end after an edit with no new wait
 	}
 	for _, t := range st.Turns {
 		for _, m := range t.Models {

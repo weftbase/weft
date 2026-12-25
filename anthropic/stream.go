@@ -7,11 +7,13 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
 	"github.com/weftbase/weft/core"
 	"github.com/weftbase/weft/core/seam"
@@ -49,11 +51,12 @@ func (m *model) Stream(ctx context.Context, req core.ModelRequest) iter.Seq2[cor
 
 		reader := newStreamReader(ctx, m.idle)
 		defer reader.cancel()
+		var tail adapterkit.StreamTail
 		// Opened on the reader goroutine so the wait for response
 		// headers sits under the idle timer — see the openai adapter's
 		// note (review 2026-09-24 §3).
 		reader.start(func() *ssestream.Stream[anthropic.MessageStreamEventUnion] {
-			return m.open(reader.sctx, req, params)
+			return m.open(reader.sctx, req, params, &tail)
 		})
 		defer reader.close()
 
@@ -164,6 +167,11 @@ func (m *model) Stream(ctx context.Context, req core.ModelRequest) iter.Seq2[cor
 		}
 		reader.wait()
 		if err := reader.stream.Err(); err != nil {
+			// Behind a finish reason a page cut nothing of the answer, and to
+			// ask again would pay for it twice.
+			if stop == "" && !ended {
+				err = tail.Err("anthropic", err)
+			}
 			yield(nil, adapterkit.TerminalErr(ctx, err))
 			return
 		}
@@ -229,6 +237,17 @@ func (m *model) Stream(ctx context.Context, req core.ModelRequest) iter.Seq2[cor
 	}
 }
 
+// watch is the request middleware that puts tail on the response's body.
+func watch(tail *adapterkit.StreamTail) option.RequestOption {
+	return option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		resp, err := next(r)
+		if err == nil && resp != nil && resp.Body != nil {
+			resp.Body = tail.Watch(resp.Body)
+		}
+		return resp, err
+	})
+}
+
 // streamReader drives the SDK's SSE stream on a goroutine with an idle
 // timeout; the design is shared with the openai adapter (each adapter
 // module carries its own copy over its own SDK types — adapters import
@@ -240,6 +259,7 @@ type streamReader struct {
 	ack    chan struct{}
 	done   chan struct{}
 	idle   time.Duration
+	timer  *time.Timer // of next, used again for every gap
 	// stream is opened by the reader goroutine before its first
 	// handshake: safe to read after next() reported a chunk (or the
 	// end) and after wait(); never before.
@@ -285,9 +305,14 @@ func (r *streamReader) start(open func() *ssestream.Stream[anthropic.MessageStre
 func (r *streamReader) next() (ok, idleHit bool) {
 	var timeout <-chan time.Time
 	if r.idle > 0 {
-		t := time.NewTimer(r.idle)
-		defer t.Stop()
-		timeout = t.C
+		if r.timer == nil {
+			r.timer = time.NewTimer(r.idle)
+		} else {
+			r.timer.Reset(r.idle)
+		}
+		// Stopped while the consumer works: only the wait counts.
+		defer r.timer.Stop()
+		timeout = r.timer.C
 	}
 	select {
 	case ok := <-r.ready:

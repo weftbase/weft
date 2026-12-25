@@ -269,7 +269,8 @@ func tagged(msg core.Message, provider string) core.Message {
 // (core's OUTCOME_UNKNOWN) as `unknown`, its cause as the detail.
 // Each tool's Check is core's own decode of its input
 // (seam.CheckToolInput): a person's edit is checked as the call's
-// dispatch would decode it. Its Refuse is core's refusal of look-alike
+// dispatch would decode it, a panic of the input type's own decoder a
+// refusal (contained). Its Refuse is core's refusal of look-alike
 // keys, made before a grant, a rule or a person judges the call.
 func Tools(a *core.Agent, set seam.ToolSet) ([]engine.Tool, error) {
 	defs := set.Tools()
@@ -296,8 +297,8 @@ func Tools(a *core.Agent, set seam.ToolSet) ([]engine.Tool, error) {
 		if fn := f.Reconciler; fn != nil {
 			t.Reconcile = reconcile(fn)
 		}
-		t.Check = func(args json.RawMessage) error { return seam.CheckToolInput(a, def, args) }
-		t.Unreadable = t.Check
+		t.Unreadable = func(args json.RawMessage) error { return seam.CheckToolInput(a, def, args) }
+		t.Check = contained(t.Unreadable)
 		// The input check of a tool with the schema and no decoder of its
 		// own: what core refuses of every tool (look-alike keys) alone.
 		keys := core.RawTool(def.Name, "", def.InputSchema, func(context.Context, json.RawMessage) (string, error) { return "", nil })
@@ -305,6 +306,20 @@ func Tools(a *core.Agent, set seam.ToolSet) ([]engine.Tool, error) {
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+// contained is check with a panic of the tool's input type (its
+// UnmarshalJSON or UnmarshalText) as an error. It names the panic's type
+// alone, as the panic may hold the value.
+func contained(check func(json.RawMessage) error) func(json.RawMessage) error {
+	return func(args json.RawMessage) (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("decoding them ended in a panic of type %T", p)
+			}
+		}()
+		return check(args)
+	}
 }
 
 // reconcile is the engine's Reconcile of a tool built with

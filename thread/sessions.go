@@ -49,7 +49,7 @@ type SessionQuery struct {
 // in the session's records: Session.Info reads them.
 type SessionInfo struct {
 	// Key names the session.
-	Key SessionKey `json:"key"`
+	Key SessionKey `json:"key,omitzero"`
 	// Definition is the name of the definition the session runs, as its
 	// header records it (ext.agent); "" when Unreadable.
 	Definition string `json:"definition,omitempty"`
@@ -253,8 +253,11 @@ func (s *Session) Export(ctx context.Context, w io.Writer) error {
 // stores it under the key its header names, which it returns: the same
 // header, records and payloads, so the same head hash. A session st
 // already holds under that key is refused with an error wrapping
-// ErrExists; an export that is cut short, damaged or not canonical with
-// one wrapping ErrDamaged (or the store's reason), and nothing is stored.
+// ErrExists; an export that ends in the middle of a line, is damaged or not
+// canonical with one wrapping ErrDamaged (or the store's reason), and
+// nothing is stored. Not found, as an export does not name its head: a
+// changed envelope of the last record and whole records missing at the end;
+// nor is a changed payload. Keep a checksum of the file to find these.
 // Reading the imported session needs the secret its header's key
 // reference names: the same Keys it was created under. An Import of a
 // session deleted from st restores the same header, so a Session

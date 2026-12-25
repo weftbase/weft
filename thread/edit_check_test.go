@@ -1,9 +1,12 @@
 package thread_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -259,6 +262,151 @@ func TestSignedEditCheckedAgainstTheTool(t *testing.T) {
 				t.Fatalf("a validly signed edit refused for its signature: %v", err)
 			}
 			refusedEdit(t, s, a, err, ran)
+		})
+	}
+}
+
+// jsonID and textID are input types whose own decoders panic on a value
+// with "boom" in it, the value in the panic.
+type (
+	jsonID string
+	textID string
+)
+
+func (id *jsonID) UnmarshalJSON(b []byte) error {
+	if bytes.Contains(b, []byte("boom")) {
+		panic(fmt.Sprintf("cannot read %s", b))
+	}
+	return json.Unmarshal(b, (*string)(id))
+}
+
+func (id *textID) UnmarshalText(b []byte) error {
+	if bytes.Contains(b, []byte("boom")) {
+		panic(fmt.Errorf("cannot read %s", b))
+	}
+	*id = textID(b)
+	return nil
+}
+
+func panickyTool[ID ~string](ran *argLog) *core.ToolDef {
+	return core.Tool("refund", "Refund an order.", func(_ context.Context, in struct {
+		OrderID ID `json:"order_id"`
+	}) (string, error) {
+		ran.add([]byte(in.OrderID))
+		return "refunded", nil
+	}, core.RequireApproval())
+}
+
+// An edit the tool's own decoder panics on is an edit the tool does not
+// take: the wake goes on, the edit is evidence, and the approval stays
+// open for a corrected edit or its expiry. Nothing told or logged holds
+// the edited value. The edit comes from the Worker's own Storage, or from
+// a process that has no definition.
+func TestEditWhoseDecoderPanics(t *testing.T) {
+	for name, tool := range map[string]func(*argLog) *core.ToolDef{"UnmarshalJSON": panickyTool[jsonID], "UnmarshalText": panickyTool[textID]} {
+		for _, external := range []bool{false, true} {
+			for _, expires := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/external=%v/expires=%v", name, external, expires), func(t *testing.T) {
+					eachJournal(t, func(t *testing.T, open openJournal) {
+						ctx := context.Background()
+						clock := newFakeClock()
+						js := open(t, clock.Now)
+						st := over(t, js, thread.WithClock(clock))
+						ran := &argLog{}
+						var log bytes.Buffer
+						s := mustCreateManual(t, ctx, st, core.New(wefttest.Script(
+							wefttest.ToolCalls(wefttest.Call{Name: "refund", ID: "c1", Args: `{"order_id":"7"}`}),
+							wefttest.Say("done"),
+						), core.Name("edit-check"), tool(ran), core.Logger(slog.New(slog.NewTextHandler(&log, nil)))), thread.ApprovalExpiry(time.Hour))
+						turn, err := s.Send(ctx, core.User("refund order 7"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						wakeOK(t, s)
+						a := mustPending(t, s)[0]
+						client := st
+						if external {
+							client = over(t, js, thread.WithClock(clock), thread.ExternalWorkers())
+						}
+						h := client.ToolApproval(a.ID)
+
+						told := make(chan error, 1)
+						go func() {
+							told <- h.Edit(ctx, json.RawMessage(`{"order_id":"boom-4711"}`), thread.WaitApplied())
+						}()
+						for refused := false; !refused; {
+							wakeOK(t, s)
+							select {
+							case err = <-told:
+								refused = true
+							case <-time.After(5 * time.Millisecond):
+								clock.Advance(time.Second) // the other Storage's next look
+							}
+						}
+						refusedEdit(t, s, a, err, ran)
+						if strings.Contains(err.Error()+log.String(), "4711") || strings.Count(log.String(), "an edit was kept as evidence") != 1 {
+							t.Fatalf("Edit = %v, the log:\n%s\nwant one line on the edit and its value in neither", err, log.String())
+						}
+
+						want, state := "9", thread.ToolApprovalEdited
+						if expires {
+							want, state = "", thread.ToolApprovalExpired
+							clock.Advance(2 * time.Hour)
+						} else if err := h.Edit(ctx, json.RawMessage(`{"order_id":"9"}`)); err != nil {
+							t.Fatal(err)
+						}
+						wakeOK(t, s)
+						finish(t, turn)
+						if info, err := h.Info(ctx); err != nil || info.State != state || strings.Join(ran.snapshot(), " ") != want {
+							t.Fatalf("the approval is %q (%v) and the tool ran with %q; want %q and %q", info.State, err, ran.snapshot(), state, want)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// The log line of a refused edit says why, which can quote the edit's
+// arguments; under Content(false) it has the cause's length and code.
+func TestRefusedEditLogKeepsContentOut(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		t.Run(fmt.Sprintf("off=%v", off), func(t *testing.T) {
+			eachBackend(t, func(t *testing.T, st *thread.Storage) {
+				ctx := context.Background()
+				var log bytes.Buffer
+				opts := []core.Option{core.Name("edit-check"), core.Logger(slog.New(slog.NewTextHandler(&log, nil))),
+					core.Tool("refund", "Refund an order.", func(context.Context, struct {
+						OrderID string    `json:"order_id"`
+						Day     time.Time `json:"day,omitzero"`
+					}) (string, error) {
+						return "refunded", nil
+					}, core.RequireApproval())}
+				if off {
+					opts = append(opts, core.Content(false))
+				}
+				s := mustCreateManual(t, ctx, st, core.New(wefttest.Script(
+					wefttest.ToolCalls(wefttest.Call{Name: "refund", ID: "c1", Args: `{"order_id":"7"}`})), opts...))
+				if _, err := s.Send(ctx, core.User("refund order 7")); err != nil {
+					t.Fatal(err)
+				}
+				wakeOK(t, s)
+				a := mustPending(t, s)[0]
+				if err := st.ToolApproval(a.ID).Edit(ctx, json.RawMessage(`{"order_id":"7","day":"secret-4711"}`)); err != nil {
+					t.Fatal(err)
+				}
+				wakeOK(t, s)
+				got := log.String()
+				if !strings.Contains(got, "an edit was kept as evidence") || !strings.Contains(got, s.Key().ID) || !strings.Contains(got, "tool=refund") {
+					t.Fatalf("the log:\n%s\nwant the line with the session and the tool", got)
+				}
+				if has := strings.Contains(got, "4711"); has == off {
+					t.Fatalf("the log quotes the edit: %v, want %v:\n%s", has, !off, got)
+				}
+				if off && (!strings.Contains(got, "code=INVALID_INPUT") || !strings.Contains(got, "err_bytes=")) {
+					t.Fatalf("the log:\n%s\nwant the cause's code and length", got)
+				}
+			})
 		})
 	}
 }

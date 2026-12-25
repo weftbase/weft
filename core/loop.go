@@ -1437,6 +1437,7 @@ func (a *Agent) execTools(ctx context.Context, runID string, step int, tools []*
 		})
 		c := Call{RunID: runID, Step: step, CallID: call.ID, Name: call.Name, Approved: isApproved, resumed: approved != nil}
 		c.IdempotencyKey = defaultIdempotencyKey(c)
+		approvedBy := prov.by // the call's goroutine keeps this, not the whole decision
 		// An approved call on edited arguments (EditToolCall): its result
 		// starts with the pinned EDITED line, under the result cap.
 		var edited string
@@ -1468,7 +1469,7 @@ func (a *Agent) execTools(ctx context.Context, runID string, step int, tools []*
 			// the call's outcome, before ToolFinish is emitted so no span
 			// operation runs under emitMu (ADR 0016).
 			callCtx, endTool := a.obs.tool(callCtx, rec, c, startSeq, toolStartFacts{timeout: a.callTimeout(def), queue: queue, contentOff: a.content != nil && !*a.content,
-				approvedBy: prov.by, argsRepaired: rec.takeRepaired(call.ID), origin: def.originName()})
+				approvedBy: approvedBy, argsRepaired: rec.takeRepaired(call.ID), origin: def.originName()})
 			var retry bool
 			var fail toolFailure
 			var cut int

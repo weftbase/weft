@@ -9,6 +9,7 @@ import (
 	"iter"
 	"log/slog"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/weftbase/weft/core"
@@ -142,6 +143,34 @@ func (e *entries) entry(r journal.StoredRecord) Entry {
 	return out
 }
 
+// entriesPast is the tracker once it saw recs, a session's records from
+// its first. It reads back only to the turn start or end that says which
+// turn is open.
+func entriesPast(recs []journal.StoredRecord) entries {
+	var e entries
+	if len(recs) == 0 {
+		return e
+	}
+	last := recs[len(recs)-1]
+	e.entry(last)
+	e.open = ""
+	for _, r := range slices.Backward(recs) {
+		if r.Kind != journal.KindTurn {
+			continue
+		}
+		if r.Phase == journal.PhaseEnd {
+			break
+		}
+		if r.Phase == journal.PhaseStart {
+			if e.open = headTurn(r); e.open != "" {
+				break
+			}
+			// A start that names no turn leaves the one before it open.
+		}
+	}
+	return e
+}
+
 // Entries yields every record of the session as an entry, in seq order,
 // every branch included, from its first record or after After(seq), the
 // Seq of the last entry an earlier Entries or Watch yielded. It yields
@@ -170,12 +199,11 @@ func (s *Session) Entries(ctx context.Context, opts ...ReadOption) iter.Seq2[Ent
 			if rc.after > v.Head {
 				return afterPast(rc.after, v.Head)
 			}
-			var es entries
-			out = make([]Entry, 0, max(len(v.Records)-int(rc.after), 0))
-			for _, r := range v.Records {
-				if e := es.entry(r); r.Seq > rc.after {
-					out = append(out, e)
-				}
+			seen := min(int(rc.after), len(v.Records))
+			es := entriesPast(v.Records[:seen])
+			out = make([]Entry, 0, len(v.Records)-seen)
+			for _, r := range v.Records[seen:] {
+				out = append(out, es.entry(r))
 			}
 			return nil
 		})

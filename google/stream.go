@@ -225,6 +225,7 @@ type streamReader struct {
 	streamErr error
 	cut       bool // streamErr is a cut stream's (cutShort)
 	idle      time.Duration
+	timer     *time.Timer // of next, used again for every gap
 }
 
 func newStreamReader(ctx context.Context, idle time.Duration) *streamReader {
@@ -244,6 +245,7 @@ func (r *streamReader) start(stream func() iter.Seq2[*genai.GenerateContentRespo
 	go func() {
 		defer close(r.done)
 		defer close(r.ready) // the closed channel is how next() sees the end
+		finished, page, rest := false, false, false
 		for resp, err := range stream() {
 			if r.streamErr != nil {
 				// What follows an event that breaks off. The SDK gives an
@@ -253,16 +255,31 @@ func (r *streamReader) start(stream func() iter.Seq2[*genai.GenerateContentRespo
 				if err == nil && (resp == nil || len(resp.Candidates) == 0 && resp.UsageMetadata == nil && resp.PromptFeedback == nil) {
 					continue
 				}
+				if text, ok := badChunk(err); page && ok && !isJSON(text) && !strings.HasSuffix(strings.TrimRight(strings.TrimSuffix(text, ":"), " \t\r\n"), "}") {
+					// The rest of the page; a malformed event's ends with a brace.
+					r.cut, rest = true, true
+					continue
+				}
 				r.cut = err != nil && !sdkParseErr(err)
+				if _, ok := errors.AsType[genai.APIError](err); ok && page && (rest || !brokenOff(r.streamErr)) {
+					r.cut = false // the provider's word on it
+				}
 				return
 			}
 			if err != nil {
 				r.streamErr = err // written before close(done): safe after wait
-				if r.cut = cutShort(err); r.cut && brokenOff(err) {
+				// Behind a finish reason the answer is paid for: no page
+				// makes it one to ask again.
+				page = !finished && cutByPage(err)
+				if r.cut = page || cutShort(err); page || r.cut && brokenOff(err) {
 					continue
 				}
 				return
 			}
+			for _, cand := range resp.Candidates {
+				finished = finished || cand != nil && cand.FinishReason != ""
+			}
+			finished = finished || resp.PromptFeedback != nil && resp.PromptFeedback.BlockReason != ""
 			select {
 			case r.ready <- resp:
 			case <-r.sctx.Done():
@@ -289,9 +306,29 @@ func sdkParseErr(err error) bool {
 	return strings.HasPrefix(err.Error(), sdkBadData) || strings.HasPrefix(err.Error(), sdkBadChunk)
 }
 
+// badChunk is the text of a part of the stream that is no "data:" event.
+func badChunk(err error) (text string, ok bool) {
+	if err == nil {
+		return "", false
+	}
+	return strings.CutPrefix(err.Error(), sdkBadChunk)
+}
+
+// isJSON reports whether chunk is whole JSON; the SDK adds the colon to a
+// chunk without one.
+func isJSON(chunk string) bool { return json.Valid([]byte(strings.TrimSuffix(chunk, ":"))) }
+
+// cutByPage reports whether err is about an event that a proxy's page cut
+// before the answer had finished.
+func cutByPage(err error) bool {
+	data, ok := strings.CutPrefix(err.Error(), sdkBadData+"data:")
+	syntax, isSyntax := errors.AsType[*json.SyntaxError](err)
+	return ok && isSyntax && adapterkit.CutByPage([]byte(strings.TrimSuffix(data, ". error: "+syntax.Error())))
+}
+
 // brokenOff reports whether err is about JSON that ends too early.
 func brokenOff(err error) bool {
-	if chunk, ok := strings.CutPrefix(err.Error(), sdkBadChunk); ok {
+	if chunk, ok := badChunk(err); ok {
 		err = json.Unmarshal([]byte(chunk), new(any))
 	}
 	syntax, ok := errors.AsType[*json.SyntaxError](err)
@@ -303,11 +340,11 @@ func brokenOff(err error) bool {
 // or text that is neither JSON nor an event-stream line. Whole JSON that is
 // malformed or not an answer, and an error of the provider, are neither.
 func cutShort(err error) bool {
-	chunk, ok := strings.CutPrefix(err.Error(), sdkBadChunk)
+	chunk, ok := badChunk(err)
 	if !ok || brokenOff(err) {
 		return brokenOff(err)
 	}
-	if json.Valid([]byte(strings.TrimSuffix(chunk, ":"))) { // the SDK adds the colon to a line without one
+	if isJSON(chunk) {
 		return false
 	}
 	switch field, _, _ := strings.Cut(chunk, ":"); field {
@@ -320,9 +357,14 @@ func cutShort(err error) bool {
 func (r *streamReader) next() (resp *genai.GenerateContentResponse, idleHit, ok bool) {
 	var timeout <-chan time.Time
 	if r.idle > 0 {
-		t := time.NewTimer(r.idle)
-		defer t.Stop()
-		timeout = t.C
+		if r.timer == nil {
+			r.timer = time.NewTimer(r.idle)
+		} else {
+			r.timer.Reset(r.idle)
+		}
+		// Stopped while the consumer works: only the wait counts.
+		defer r.timer.Stop()
+		timeout = r.timer.C
 	}
 	select {
 	case resp, open := <-r.ready:

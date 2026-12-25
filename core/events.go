@@ -428,6 +428,37 @@ func (e Nested) MarshalJSON() ([]byte, error) {
 	}{eventNested, nestedWire(e)})
 }
 
+// eventWire is what ev's MarshalJSON encodes, for a caller that encodes it
+// itself: the encoder writes a struct once, and copies a MarshalJSON's
+// bytes twice. The events a run has many of, or large ones, have a case;
+// any other is ev itself (TestWireFormsEncodeAlike).
+func eventWire(ev Event) any {
+	switch e := ev.(type) {
+	case TextDelta:
+		return struct {
+			Type string `json:"type"`
+			textDeltaWire
+		}{eventTextDelta, textDeltaWire(e)}
+	case ReasoningDelta:
+		return struct {
+			Type string `json:"type"`
+			reasoningDeltaWire
+		}{eventReasoningDelta, reasoningDeltaWire(e)}
+	case ToolArgsDelta:
+		return struct {
+			Type string `json:"type"`
+			toolArgsDeltaWire
+		}{eventToolArgsDelta, toolArgsDeltaWire(e)}
+	case ToolFinish:
+		return struct {
+			Type string `json:"type"`
+			toolFinishWire
+		}{eventToolFinish, toolFinishWire(e)}
+	default:
+		return ev
+	}
+}
+
 // nestedEnvelope is Nested's wire form with the inner event held raw:
 // Event is an interface, so the envelope decodes the bytes and
 // UnmarshalEvent restores the concrete type.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -267,6 +268,10 @@ func TestReadPathsRefuseOtherFormat(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The store has accepted the header it is about to lose.
+			if _, err := s.Stat(ctx, k); err != nil {
+				t.Fatal(err)
+			}
 			s.sessions[k].header = hb
 			wantFormat := func(what string, err error) {
 				t.Helper()
@@ -327,5 +332,145 @@ func TestEraseDropsConsumedInboxRows(t *testing.T) {
 	row := s.sessions[k].inbox[0]
 	if row.ConsumedBy != 1 || row.DedupeKey != "m1" || row.Head != nil || row.Payload != nil {
 		t.Fatalf("consumed row after Erase %+v", row)
+	}
+}
+
+// TestDamagedHeaderIsRefusedAfterReads: a header that changes behind the
+// store is judged again, also when the store accepted the one before, and
+// also when it is changed in place.
+func TestDamagedHeaderIsRefusedAfterReads(t *testing.T) {
+	s := newStore()
+	k := create(t, s, "s1")
+	for range 2 {
+		if _, err := s.Stat(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hb := s.sessions[k].header
+	hb[len(hb)-1] = ' '
+	refused := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, journal.ErrNotCanonical) {
+			t.Errorf("%s of a damaged header: %v, want ErrNotCanonical", what, err)
+		}
+	}
+	_, err := s.Stat(ctx, k)
+	refused("Stat", err)
+	_, err = s.Read(ctx, k, 0, 0)
+	refused("Read", err)
+	_, err = s.Offer(ctx, k, journal.InboxMsg{Kind: "message", DedupeKey: "m1"})
+	refused("Offer", err)
+	_, err = s.Claim(ctx, k, "w1", ttl, all)
+	refused("Claim", err)
+	_, _, err = s.Erase(ctx, k, journal.Record{ID: "e1", Kind: journal.KindErasure, V: 1, Flags: journal.FlagCritical})
+	refused("Erase", err)
+	hb[len(hb)-1] = '}'
+	if _, err := s.Stat(ctx, k); err != nil {
+		t.Errorf("Stat of the header put back: %v", err)
+	}
+}
+
+// TestListPages: a page holds the first ids after the boundary, in order,
+// whatever its limit.
+func TestListPages(t *testing.T) {
+	s := newStore()
+	var want []string
+	for i := range 40 {
+		id := fmt.Sprintf("s%02d", i*7%40)
+		create(t, s, id)
+		want = append(want, id)
+	}
+	slices.Sort(want)
+	for _, limit := range []int{0, 1, 2, 7, 39, 40, 41} {
+		for _, after := range []string{"", "s00", "s17", "s39"} {
+			es, err := s.List(ctx, journal.ListQuery{Namespace: "ns", After: after, Limit: limit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got, page []string
+			for _, e := range es {
+				got = append(got, e.Key.ID)
+			}
+			for _, id := range want {
+				if id > after && (limit == 0 || len(page) < limit) {
+					page = append(page, id)
+				}
+			}
+			if !slices.Equal(got, page) {
+				t.Errorf("List after %q limit %d = %v, want %v", after, limit, got, page)
+			}
+		}
+	}
+}
+
+// TestListCostGrowsWithTheSessions: the comparisons a List makes grow with
+// n log n at every limit, in every order of the sessions, never with the
+// square: ten times the sessions, at most 20 times the work.
+func TestListCostGrowsWithTheSessions(t *testing.T) {
+	orders := map[string]func(i, n int) int{
+		"up":        func(i, _ int) int { return i },
+		"down":      func(i, n int) int { return n - 1 - i },
+		"scattered": func(i, n int) int { return i * 7919 % n },
+	}
+	for name, order := range orders {
+		for _, part := range []int{0, 1, 2, 3, 50} { // the limit: all, n/1, n/2, ...
+			work := func(n int) int {
+				compared := 0
+				p := page{compare: func(a, b string) int { compared++; return strings.Compare(a, b) }}
+				if part > 0 {
+					p.limit = n / part
+				}
+				for i := range n {
+					p.add(entry{k: journal.SessionKey{ID: fmt.Sprintf("s%06d", order(i, n))}})
+				}
+				es := p.sorted()
+				if want := min(n, max(p.limit, n*(1-min(part, 1)))); len(es) != want || es[want-1].k.ID != fmt.Sprintf("s%06d", want-1) {
+					t.Fatalf("%s, n %d, limit %d: %d entries", name, n, p.limit, len(es))
+				}
+				return compared
+			}
+			small, large := work(1000), work(10_000)
+			if large > 20*small {
+				t.Errorf("%s, limit n/%d: %d comparisons at 1000 sessions, %d at 10000", name, part, small, large)
+			}
+		}
+	}
+}
+
+// TestInboxAfterConsumeOutOfOrder: Inbox returns every unconsumed row in
+// arrival order when later rows are consumed before earlier ones.
+func TestInboxAfterConsumeOutOfOrder(t *testing.T) {
+	s := newStore()
+	k := create(t, s, "s1")
+	l := claim(t, s, k)
+	for i := range 6 {
+		if _, err := s.Offer(ctx, k, journal.InboxMsg{Kind: "message", DedupeKey: fmt.Sprint("m", i), Payload: hello}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := []uint64{1, 2, 3, 4, 5, 6}
+	for i, consume := range [][]uint64{{3}, {1, 5}, {2}, {6, 4}} {
+		b := journal.Batch{Records: []journal.Record{rec(t, fmt.Sprint("r", i), hello)}, Consume: consume}
+		if _, _, err := s.Append(ctx, k, journal.AppendCond{Token: l.Token, After: uint64(i)}, b); err != nil {
+			t.Fatal(err)
+		}
+		left = slices.DeleteFunc(left, func(n uint64) bool { return slices.Contains(consume, n) })
+		rows, err := s.Inbox(ctx, k, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []uint64
+		for _, r := range rows {
+			got = append(got, r.Seq)
+		}
+		if !slices.Equal(got, left) {
+			t.Fatalf("after consuming %v: rows %v, want %v", consume, got, left)
+		}
+	}
+	if r, err := s.Offer(ctx, k, journal.InboxMsg{Kind: "message", DedupeKey: "m9"}); err != nil || r.Seq != 7 {
+		t.Fatalf("Offer = %+v, %v", r, err)
+	}
+	if rows, err := s.Inbox(ctx, k, 0); err != nil || len(rows) != 1 || rows[0].Seq != 7 {
+		t.Fatalf("Inbox = %+v, %v; want row 7", rows, err)
 	}
 }

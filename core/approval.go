@@ -306,6 +306,9 @@ func quorumNeedsSession(tools []*ToolDef) error {
 // answer is dropped, and a rule still running then is not waited for.
 func (a *Agent) askRules(ctx context.Context, runID string, defs []*ToolDef, calls []ToolCallPart, skip func(i int) bool) []Verdict {
 	out := make([]Verdict, len(calls))
+	if !slices.ContainsFunc(defs, func(def *ToolDef) bool { return def != nil && def.rule != nil }) {
+		return out
+	}
 	type reply struct {
 		i int
 		v Verdict

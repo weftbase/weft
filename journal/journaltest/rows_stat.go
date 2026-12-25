@@ -40,7 +40,7 @@ func incarnation(f *fx) {
 		}
 	}
 	same("Create")
-	f.offer(k, "m1", hello)
+	row := f.offer(k, "m1", hello)
 	same("Offer")
 	l := f.claim(k, "w1")
 	same("Claim")
@@ -55,7 +55,7 @@ func incarnation(f *fx) {
 		f.Fatal(err)
 	}
 	same("Renew")
-	f.appendOK(k, journal.AppendCond{Token: l.Token}, journal.Batch{Records: []journal.Record{f.rec("r1", hello)}, Consume: []uint64{1}})
+	f.appendOK(k, journal.AppendCond{Token: l.Token}, journal.Batch{Records: []journal.Record{f.rec("r1", hello)}, Consume: []uint64{row.Seq}})
 	same("Append")
 	if err := f.s.Release(f.Context(), k, l.Token, time.Time{}); err != nil {
 		f.Fatal(err)

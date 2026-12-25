@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -294,6 +295,9 @@ type Action struct {
 	// Unfit (ActRelease under push) names the step that does not fit
 	// the time left and the time it needs; "" for any other release.
 	Unfit string
+	// Need (ActRelease under push) is the time the step that does not fit
+	// the time left needs; 0 when nothing is held back for time.
+	Need time.Duration
 }
 
 // LocalPhase is the executor's knowledge of a step attempt in this wake.
@@ -391,6 +395,9 @@ type Exec struct {
 	// call a rule parks as a wait, and its first record is that wait.
 	// A tool with no entry has no rule, or its rule did not park.
 	Parks map[string]string
+	// rows is what the inbox rows judged so far decode to; the wake keeps
+	// one over its plans. nil: this plan decodes them.
+	rows *rowCache
 	// Stop is the Worker.Stop verdict for the open turn's last model
 	// step, read once by the executor when every call of that step has
 	// its result; its Step is "" until then.
@@ -418,6 +425,86 @@ type Exec struct {
 	// (limitOf); zero: none.
 	Given     core.Usage
 	GivenTurn string
+}
+
+// rowFacts is what a message or a steer row decodes to, whatever the
+// session holds.
+type rowFacts struct {
+	turnID     string // a message's, with busy and ok (decodeMessage)
+	busy       Busy
+	ok         bool   // the message decodes, or the steer's input does
+	interrupts bool   // Interrupts
+	record     string // a steer's record id (rowRecordID)
+}
+
+// rowCache holds what the waiting inbox rows decode to, by their seq: each
+// plan judges every row that waits. The wake that owns it forgets a row it
+// consumed, and one that a read no longer shows as it was.
+type rowCache struct {
+	rows  map[uint64]rowFacts
+	turns map[string]int // how many message rows name each turn; nil until asked
+}
+
+// facts is r's rowFacts.
+func (c *rowCache) facts(r *journal.InboxRow) rowFacts {
+	f, ok := c.rows[r.Seq]
+	if ok {
+		return f
+	}
+	switch r.Kind {
+	case RowMessage:
+		f.turnID, f.busy, f.ok = decodeMessage(*r)
+		f.interrupts = Interrupts(*r)
+	case RowSteer:
+		_, err := decodeInput(r.Payload)
+		f.ok, f.record = err == nil, rowRecordID(r.DedupeKey)
+	}
+	if c.rows == nil {
+		c.rows = map[uint64]rowFacts{}
+	}
+	c.rows[r.Seq] = f
+	return f
+}
+
+// waits reports that a message row in inbox names turnID: that turn has not
+// started and is not queued yet.
+func (c *rowCache) waits(inbox []journal.InboxRow, turnID string) bool {
+	if c.turns == nil {
+		c.turns = map[string]int{}
+		for i := range inbox {
+			if r := &inbox[i]; r.Kind == RowMessage {
+				if f := c.facts(r); f.ok {
+					c.turns[f.turnID]++
+				}
+			}
+		}
+	}
+	return c.turns[turnID] > 0
+}
+
+// consumed forgets the row at seq, which the inbox no longer holds.
+func (c *rowCache) consumed(seq uint64) {
+	if f := c.rows[seq]; f.ok && f.record == "" && c.turns != nil {
+		c.turns[f.turnID]--
+	}
+	delete(c.rows, seq)
+}
+
+// read forgets each row of was that now, read after it, does not hold with
+// the same bytes: an erase empties the rows that wait, and a session deleted
+// and begun again under its key counts its rows from the start.
+func (c *rowCache) read(was, now []journal.InboxRow) {
+	c.turns = nil
+	for i := range was {
+		r := &was[i]
+		for len(now) > 0 && now[0].Seq < r.Seq {
+			now = now[1:]
+		}
+		if len(now) == 0 || now[0].Seq != r.Seq || now[0].Kind != r.Kind || now[0].DedupeKey != r.DedupeKey ||
+			!bytes.Equal(now[0].Head, r.Head) || !bytes.Equal(now[0].Payload, r.Payload) {
+			delete(c.rows, r.Seq)
+		}
+	}
 }
 
 // StopVerdict is what Worker.Stop answered for model step Step: Met when
@@ -463,7 +550,13 @@ func (b *PushBudget) fitsModel() bool { return b == nil || b.Model <= b.Remainin
 // (batchTime); with no budget, always. A batch that does not fit is
 // released for the next invocation, before any rule is asked.
 func (b *PushBudget) fitsBatch(specs []IntentSpec) bool {
-	return b == nil || b.ruleTime(specs)+b.batchTime(specs) <= b.Remaining
+	return b == nil || b.needs(specs) <= b.Remaining
+}
+
+// needs is the time a batch takes at most: its approval rules, then its
+// dispatch.
+func (b *PushBudget) needs(specs []IntentSpec) time.Duration {
+	return b.ruleTime(specs) + b.batchTime(specs)
 }
 
 // unfit names what a batch (specs, of what) needs: its approval rules'
@@ -605,6 +698,9 @@ var childCancelPayload = unknownPayload("canceled while its child session ran; i
 // interrupts the open turn, for the same reason. With no open turn, a
 // queued input starts the next turn before any message row.
 func Plan(s State, x Exec, inbox []journal.InboxRow, now time.Time) ([]Action, error) {
+	if x.rows == nil {
+		x.rows = &rowCache{}
+	}
 	t := s.open()
 	text, err := needsText(&s, x, t, inbox, now)
 	if err != nil {
@@ -654,10 +750,10 @@ func needsText(s *State, x Exec, t *Turn, inbox []journal.InboxRow, now time.Tim
 	if !x.Prompt || t == nil || t.Prompt != nil || s.Canceled[t.ID] {
 		return false, nil
 	}
-	if slices.ContainsFunc(inbox, func(r journal.InboxRow) bool {
-		return r.Kind == RowCancel && r.Target == t.ID || Interrupts(r)
-	}) {
-		return false, nil
+	for i := range inbox {
+		if r := &inbox[i]; r.Kind == RowCancel && r.Target == t.ID || r.Kind == RowMessage && x.rows.facts(r).interrupts {
+			return false, nil
+		}
 	}
 	acts, err := planTurn(s, x, t, now)
 	return len(acts) != 1 || acts[0].Kind != ActEndTurn, err
@@ -710,7 +806,7 @@ func planInbox(s *State, x Exec, t *Turn, inbox []journal.InboxRow) ([]Action, e
 			return []Action{planGrantRow(s, *r, x.SignedOnly)}, nil
 		case r.Kind == RowRevoke:
 			return []Action{planRevokeRow(s, *r)}, nil
-		case r.Kind == RowSteer && s.rowApplied(*r):
+		case r.Kind == RowSteer && s.held(x.rows.facts(r).record):
 			return []Action{{Kind: ActEvidence, Row: *r}}, nil
 		case r.Kind == RowResolve:
 			a := planResolve(s, x, *r)
@@ -722,16 +818,16 @@ func planInbox(s *State, x Exec, t *Turn, inbox []journal.InboxRow) ([]Action, e
 			return []Action{a}, nil
 		case sessionRow(r.Kind):
 			return []Action{planSessionRow(s, t, *r, message != nil)}, nil
-		case r.Kind == RowSteer && r.Target != "" && inboxTurn(inbox, r.Target):
+		case r.Kind == RowSteer && r.Target != "" && x.rows.waits(inbox, r.Target):
 			// Its turn's message is still in the inbox: it waits.
 		case r.Kind == RowSteer && r.Target != "" && (t != nil && r.Target == t.ID || s.queued(r.Target)):
-			if _, err := decodeInput(r.Payload); err != nil {
+			if !x.rows.facts(r).ok {
 				return []Action{{Kind: ActEvidence, Row: *r}}, nil
 			}
 			steer = first(steer, r)
 		case r.Kind == RowSteer && r.Target != "" && s.ended(r.Target) && !reservedFrom(*r) && !x.Child, r.Kind == RowMessage:
 			message = first(message, r)
-			interrupted = interrupted || t != nil && Interrupts(*r)
+			interrupted = interrupted || t != nil && r.Kind == RowMessage && x.rows.facts(r).interrupts
 		default:
 			return []Action{{Kind: ActEvidence, Row: *r}}, nil
 		}
@@ -751,9 +847,13 @@ func planInbox(s *State, x Exec, t *Turn, inbox []journal.InboxRow) ([]Action, e
 	case message == nil:
 		return nil, nil
 	}
-	turnID, busy, ok := decodeMessage(*message)
+	m := x.rows.facts(message)
+	if message.Kind != RowMessage { // a steer as a follow-up
+		m.turnID, m.busy, m.ok = decodeMessage(*message)
+	}
+	turnID, busy := m.turnID, m.busy
 	switch {
-	case !ok:
+	case !m.ok:
 		return []Action{{Kind: ActEvidence, Row: *message, Note: journal.NoteInput}}, nil
 	case s.started(turnID) || s.queued(turnID) || s.Settled[turnID] != 0:
 		// The records hold its turn already, or the record that settled
@@ -792,20 +892,6 @@ func reservedFrom(r journal.InboxRow) bool {
 // decision or grant row.
 func FromSession(r journal.InboxRow) bool {
 	return (r.Kind == RowDecision || r.Kind == RowGrant || r.Kind == RowResolve) && reservedFrom(r)
-}
-
-// inboxTurn reports that a message row in inbox names turnID: that turn
-// has not started and is not queued yet.
-func inboxTurn(inbox []journal.InboxRow, turnID string) bool {
-	for _, r := range inbox {
-		if r.Kind != RowMessage {
-			continue
-		}
-		if id, _, ok := decodeMessage(r); ok && id == turnID {
-			return true
-		}
-	}
-	return false
 }
 
 func first(cur, r *journal.InboxRow) *journal.InboxRow {
@@ -1004,6 +1090,7 @@ func planTurn(s *State, x Exec, t *Turn, now time.Time) ([]Action, error) {
 	var recover []IntentSpec
 	running, parked, held := false, false, false
 	inflight, barrier := 0, false // calls running in this wake; one of them Sequential
+	var late time.Duration        // the most time a Reconcile held back by the push budget needs
 	for _, id := range s.Pending() {
 		ts := s.Steps[id]
 		if s.disputedStep(ts) {
@@ -1123,6 +1210,7 @@ func planTurn(s *State, x Exec, t *Turn, now time.Time) ([]Action, error) {
 				continue
 			default:
 				held = true
+				late = max(late, x.Push.batchTime([]IntentSpec{{Name: cur.Name}}))
 				continue
 			}
 		}
@@ -1141,9 +1229,13 @@ func planTurn(s *State, x Exec, t *Turn, now time.Time) ([]Action, error) {
 	case running:
 		return []Action{{Kind: ActWait}}, nil
 	case deferred:
-		return []Action{{Kind: ActRelease, Unfit: x.Push.unfit("the recovered calls of model step "+recover[0].Model, recover)}}, nil
+		return []Action{{Kind: ActRelease, Unfit: x.Push.unfit("the recovered calls of model step "+recover[0].Model, recover), Need: x.Push.needs(recover)}}, nil
 	case parked, held:
-		return []Action{{Kind: ActRelease}}, nil // hold no worker while parked
+		rel := Action{Kind: ActRelease, Need: late} // hold no worker while parked
+		if late > 0 {
+			rel.Unfit = fmt.Sprintf("a tool's Reconcile needs %v", late)
+		}
+		return []Action{rel}, nil
 	}
 	if n := len(t.Models); n > 0 {
 		last := t.Models[n-1]
@@ -1167,7 +1259,7 @@ func planTurn(s *State, x Exec, t *Turn, now time.Time) ([]Action, error) {
 			}
 			run, over := capCalls(s, x, in, now)
 			if !x.Push.fitsBatch(run) {
-				return []Action{{Kind: ActRelease, Unfit: x.Push.unfit("the tool calls of model step "+last.Step, run)}}, nil
+				return []Action{{Kind: ActRelease, Unfit: x.Push.unfit("the tool calls of model step "+last.Step, run), Need: x.Push.needs(run)}}, nil
 			}
 			return []Action{{Kind: ActAppendIntents, Intents: in, Settle: over}}, nil
 		}
@@ -1176,7 +1268,7 @@ func planTurn(s *State, x Exec, t *Turn, now time.Time) ([]Action, error) {
 		return []Action{end}, nil
 	}
 	if !x.Push.fitsModel() {
-		return []Action{{Kind: ActRelease, Unfit: fmt.Sprintf("a model call needs %v", x.Push.Model)}}, nil
+		return []Action{{Kind: ActRelease, Unfit: fmt.Sprintf("a model call needs %v", x.Push.Model), Need: x.Push.Model}}, nil
 	}
 	return []Action{{Kind: ActCallModel}}, nil
 }

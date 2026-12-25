@@ -72,14 +72,7 @@ func (m *model) params(req core.ModelRequest) (openai.ChatCompletionNewParams, e
 			}
 		}
 	}
-	// Converted per request: a 2026-09-18 measurement put one
-	// conversion at ~2.4µs (openai.BenchmarkConvertTool) against the
-	// network round trip every request pays, and the pointer-keyed
-	// cache this replaced never evicted — an unbounded leak under a
-	// ToolSource that rebuilds its snapshot per step (ADR 0013).
-	for _, t := range req.Tools {
-		p.Tools = append(p.Tools, convertTool(t))
-	}
+	p.Tools = m.tools.Convert(req.Tools, convertTool)
 	// Sampling knobs: the request's RequestParams (core.Params, at the
 	// agent or the run); an unset knob is not sent.
 	foldParams(&p, req.Params, m.maxTokensOld)
@@ -239,8 +232,8 @@ func assistantMessage(msg core.Message, reasoningBack bool) (openai.ChatCompleti
 	return openai.ChatCompletionMessageParamUnion{OfAssistant: am}, true
 }
 
-// convertTool converts a ToolDef to the SDK's tool type. Conversion
-// runs per request (ADR 0013: the pointer-keyed cache never evicted).
+// convertTool converts a ToolDef to the SDK's tool type. Requests share
+// what it returns (adapterkit.ToolCache).
 func convertTool(t *core.ToolDef) openai.ChatCompletionToolParam {
 	fn := shared.FunctionDefinitionParam{Name: t.Name}
 	if t.Description != "" {

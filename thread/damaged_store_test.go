@@ -6,12 +6,14 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/weftbase/weft/core"
 	"github.com/weftbase/weft/core/wefttest"
 	"github.com/weftbase/weft/journal"
+	"github.com/weftbase/weft/journal/memstore"
 	"github.com/weftbase/weft/thread"
 )
 
@@ -152,5 +154,106 @@ func TestRunRestsADamagedSession(t *testing.T) {
 	stop()
 	if err := <-done; err != nil {
 		t.Error(err)
+	}
+}
+
+// A session whose row counts more unread messages than the inbox holds
+// refuses every release. The wake does the work there is, then ends with
+// ErrDamaged: it does not ask for the release without an end, and leaves no
+// lease behind.
+func TestInboxCountAboveItsRows(t *testing.T) {
+	file := ""
+	_, w, s := damaged(t, func(db *sql.DB) error {
+		var seq int
+		var name string
+		_, err := db.Exec(`UPDATE sessions SET inbox_open = inbox_open + 1`)
+		return errors.Join(err, db.QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &file))
+	})
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	claims := func() (n int) {
+		if err := db.QueryRow(`SELECT epoch FROM sessions`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for i := range 3 {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		_, err := w.Wake(ctx, s.Key())
+		cancel()
+		if !errors.Is(err, thread.ErrDamaged) || !errors.Is(err, thread.ErrNotServable) {
+			t.Fatalf("wake %d: %v, want ErrDamaged", i+1, err)
+		}
+		if due, err := w.Due(t.Context()); err != nil || len(due) != 1 {
+			t.Errorf("after wake %d Due lists %v (%v), want the session", i+1, due, err)
+		}
+	}
+	msgs, err := s.Messages(t.Context())
+	if err != nil || len(msgs) == 0 || msgs[len(msgs)-1].Role != core.RoleAssistant {
+		t.Errorf("Messages = %v (%v), want the waiting message answered", msgs, err)
+	}
+
+	before := claims()
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	// Resting between its wakes, it still serves what is sent to it.
+	for range 3 {
+		time.Sleep(200 * time.Millisecond)
+		turn, err := s.Send(ctx, core.User("now?"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wait, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		// The scripted model has no answer left, so the turns end failed.
+		if res, err := turn.Wait(wait); !res.State.Final() {
+			t.Errorf("a message under Run was not served: %+v, %v", res, err)
+		}
+		cancel()
+	}
+	// One wake at the start and one or two for each message.
+	if n := claims() - before; n > 7 {
+		t.Errorf("%d claims for 3 messages: the session does not rest", n)
+	}
+	stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("Run did not return: a wake of the session never ends")
+	}
+}
+
+// lagStore reads an inbox that misses rows younger than lag, as a read from
+// a replica does.
+type lagStore struct {
+	journal.Store
+	lag time.Duration
+}
+
+func (s lagStore) Inbox(ctx context.Context, k journal.SessionKey, limit int) ([]journal.InboxRow, error) {
+	rows, err := s.Store.Inbox(ctx, k, limit)
+	return slices.DeleteFunc(rows, func(r journal.InboxRow) bool { return time.Since(r.At) < s.lag }), err
+}
+
+// A row the inbox shows some milliseconds late is served, not called damage.
+func TestInboxThatLagsIsNotDamage(t *testing.T) {
+	st := over(t, lagStore{memstore.New(time.Now), 20 * time.Millisecond}, thread.ExternalWorkers())
+	def := mustDefineAs(t, "bot", core.New(wefttest.Script(wefttest.Say("hi"))))
+	s := st.Session(thread.SessionKey{ID: "s"})
+	if _, err := s.Start(t.Context(), def); err != nil {
+		t.Fatal(err)
+	}
+	turn := mustSend(t, s, "hello")
+	if err := workerWake(t.Context(), st, s.Key(), def); err != nil {
+		t.Fatal(err)
+	}
+	if state := stateOf(t, t.Context(), turn); state != thread.TurnAnswered {
+		t.Errorf("the turn is %v, want answered", state)
 	}
 }

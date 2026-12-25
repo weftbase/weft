@@ -9,7 +9,7 @@ import "slices"
 // it before persisting one. It is pure (the input is never mutated) and idempotent:
 // Repair(Repair(m)) equals Repair(m). nil input yields nil; an empty
 // non-nil input yields an empty non-nil transcript.
-func Repair(msgs []Message) []Message { return repair(msgs, false) }
+func Repair(msgs []Message) []Message { return repair(slices.Clone(msgs), false) }
 
 // interruptedResult is the synthesised content for a call whose result
 // never arrived — model-visible contract, pinned by tests (ADR 0001).
@@ -19,6 +19,9 @@ const interruptedResult = "no result recorded: the call was interrupted"
 // assistant message unanswered (unresolvedCalls): a resume settles those
 // itself (ADR 0007). By place, not by id: a provider may give an older,
 // interrupted call the same id.
+//
+// msgs is the caller's to give away: a transcript that needs nothing comes
+// back as the same slice, its tool messages with a Content of their own.
 //
 // Semantics (ADR 0001, "Transcript invariants"):
 //   - A tool message is matched against the assistant message
@@ -40,6 +43,15 @@ func repair(msgs []Message, waiting bool) []Message {
 	if msgs == nil {
 		return nil
 	}
+	if !waiting && canonical(msgs) {
+		ownToolContent(msgs)
+		return msgs
+	}
+	return rebuild(msgs, waiting)
+}
+
+// rebuild is repair's work on a transcript that may need some.
+func rebuild(msgs []Message, waiting bool) []Message {
 	out := make([]Message, 0, len(msgs)+1)
 	var (
 		pending []ToolCallPart // calls of the assistant awaiting results
@@ -122,6 +134,69 @@ func repair(msgs []Message, waiting bool) []Message {
 	}
 	finalize()
 	return out
+}
+
+// maxCanonicalCalls bounds canonical's comparison of a message's call ids
+// with each other; a wider step takes repair's own way.
+const maxCanonicalCalls = 64
+
+// canonical reports whether repair has nothing to do on msgs: every
+// message with calls is followed by one tool message that answers each of
+// them once, in call order, and there is no other tool message. That is the
+// shape every run writes. false says nothing.
+func canonical(msgs []Message) bool {
+	for i := 0; i < len(msgs); i++ {
+		if msgs[i].Role == RoleTool {
+			return false // no calls directly before it
+		}
+		if msgs[i].Role != RoleAssistant {
+			continue
+		}
+		var ids [maxCanonicalCalls]string
+		n := 0
+		for _, p := range msgs[i].Content {
+			c, ok := p.(ToolCallPart)
+			if !ok {
+				continue
+			}
+			if n == len(ids) || slices.Contains(ids[:n], c.ID) {
+				return false
+			}
+			ids[n] = c.ID
+			n++
+		}
+		if n == 0 {
+			continue
+		}
+		i++
+		if i == len(msgs) || msgs[i].Role != RoleTool || len(msgs[i].Content) != n {
+			return false
+		}
+		for j, p := range msgs[i].Content {
+			if r, ok := p.(ToolResultPart); !ok || r.CallID != ids[j] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ownToolContent gives each tool message of msgs its own copy of its
+// Content, all of them in one array.
+func ownToolContent(msgs []Message) {
+	n := 0
+	for _, m := range msgs {
+		if m.Role == RoleTool {
+			n += len(m.Content)
+		}
+	}
+	parts := make([]Part, n)
+	for i, m := range msgs {
+		if m.Role == RoleTool {
+			k := copy(parts, m.Content)
+			msgs[i].Content, parts = parts[:k:k], parts[k:]
+		}
+	}
 }
 
 func hasCall(calls []ToolCallPart, id string) bool {

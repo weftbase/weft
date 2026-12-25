@@ -18,7 +18,7 @@ func FuzzDecodeExportLine(f *testing.F) {
 		f.Add(createLine(hb, 3, "t:\u00e9\"x", 4))
 	}
 	for _, env := range goldenFiles(f, "record_") {
-		l, err := recordLine(env, PayloadRef{State: PayloadPresent, Codec: CodecJSON, Size: 3, Inline: []byte{0, 1, 255}, Blob: "b1"})
+		l, err := appendRecordLine(nil, env, PayloadRef{State: PayloadPresent, Codec: CodecJSON, Size: 3, Inline: []byte{0, 1, 255}, Blob: "b1"})
 		if err != nil {
 			f.Fatal(err)
 		}
@@ -45,7 +45,7 @@ func FuzzDecodeExportLine(f *testing.F) {
 		case exportOpCreate:
 			again = createLine(l.Header, l.MinReader, l.OpenTurn, l.Reserve)
 		case exportOpRecord:
-			if again, err = recordLine(l.Envelope, l.Payload); err != nil {
+			if again, err = appendRecordLine(nil, l.Envelope, l.Payload); err != nil {
 				t.Fatalf("decodeExportLine(%q) accepted a payload recordLine refuses: %v", in, err)
 			}
 		default:

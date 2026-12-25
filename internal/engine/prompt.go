@@ -203,23 +203,31 @@ func (s *State) setValues(leaf string, takes func(string, json.RawMessage) bool,
 		if v.steer {
 			skip.add(UnusedShape, v.bad...)
 		}
-		use := maps.Clone(v.values)
-		for _, name := range slices.Sorted(maps.Keys(use)) {
-			if takes == nil || null(use[name]) || takes(name, use[name]) {
-				continue
-			}
-			if before, ok := out[name]; ok && takes(name, before) {
-				delete(use, name)
-				skip.add(UnusedType, name)
-			} else if v.steer {
-				skip.add(UnusedType, name) // no run of its own said so
-			}
-		}
+		use := overlay(out, v, takes, skip)
 		if out.merge(use) {
 			skip.add(UnusedSize, use.set()...)
 		}
 	}
 	return out
+}
+
+// overlay is what v, sent by a message older than the prompt, brings over
+// the values out set before it: all of it but a value the prompt does not
+// take that would hide one it takes (setValues).
+func overlay(out Values, v set, takes func(string, json.RawMessage) bool, skip skipped) Values {
+	use := maps.Clone(v.values)
+	for _, name := range slices.Sorted(maps.Keys(use)) {
+		if takes == nil || null(use[name]) || takes(name, use[name]) {
+			continue
+		}
+		if before, ok := out[name]; ok && takes(name, before) {
+			delete(use, name)
+			skip.add(UnusedType, name)
+		} else if v.steer {
+			skip.add(UnusedType, name) // no run of its own said so
+		}
+	}
+	return use
 }
 
 // childValues are the values a child whose prompt is p gets from a run of
@@ -509,7 +517,7 @@ func (x *wake) startRecords(q Queued, leaf string) ([]journal.Record, error) {
 		return []journal.Record{r}, err
 	}
 	sent := sentOf(q.Input)
-	made, refuse, why := x.makePrompt(q.Input, sent, leaf)
+	made, refuse, why := x.makePrompt(q.Input, sent, leaf, false)
 	if why == nil {
 		r, err := x.startRecord(q, made.ref, made.payload)
 		if err != nil {
@@ -619,8 +627,10 @@ func (x *wake) tellPromptFailed(recs []journal.Record) {
 // over them, and adds what is stored of them to base, a message or an
 // empty object. On a failure (why) refuse names the sent values that do
 // not enter the set: those the prompt does not take, and all but the
-// nulls when they take the set over its cap.
-func (x *wake) makePrompt(base []byte, sent set, leaf string) (made madePrompt, refuse []string, why error) {
+// nulls when they take the set over its cap. older says that the message
+// was sent before the prompt: a value the prompt does not take is no
+// failure then (overlay).
+func (x *wake) makePrompt(base []byte, sent set, leaf string, older bool) (made madePrompt, refuse []string, why error) {
 	made.unused = skipped{}
 	p := x.w.Prompt
 	defer func() {
@@ -643,9 +653,12 @@ func (x *wake) makePrompt(base []byte, sent set, leaf string) (made madePrompt, 
 	takes := func(name string, v json.RawMessage) bool { return judge(name, v) == nil }
 	values := x.st.setValues(leaf, takes, made.unused)
 	good := maps.Clone(sent.values)
+	if older {
+		good = overlay(values, sent, takes, made.unused)
+	}
 	var wrong []string // why, for each name refused
 	for _, name := range good.set() {
-		if no := judge(name, good[name]); no != nil {
+		if no := judge(name, good[name]); no != nil && !older {
 			refuse, wrong = append(refuse, name), append(wrong, no.Error())
 			delete(good, name)
 		}

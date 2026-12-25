@@ -344,6 +344,94 @@ func TestWorkerWakeAgain(t *testing.T) {
 	}
 }
 
+// lateClaims is a store whose claims each take took on clock.
+type lateClaims struct {
+	journal.Store
+	clock  *threadtest.Clock
+	took   *atomic.Int64
+	claims *atomic.Int64
+}
+
+func (s lateClaims) Claim(ctx context.Context, k journal.SessionKey, holder string, ttl time.Duration, r journal.ReaderRange) (journal.Lease, error) {
+	s.claims.Add(1)
+	s.clock.Advance(time.Duration(s.took.Load()))
+	return s.Store.Claim(ctx, k, holder, ttl, r)
+}
+
+// lateSession is a session with a message to run, over a store of
+// lateClaims, and a Worker whose definition fits a WakeBudget of 10 s
+// with 4 s to spare.
+func lateSession(t *testing.T, ctx context.Context) (lateClaims, *thread.Worker, *thread.Session, *thread.Turn) {
+	t.Helper()
+	clock := newFakeClock()
+	js := lateClaims{Store: memstore.New(clock.Now), clock: clock, took: new(atomic.Int64), claims: new(atomic.Int64)}
+	st := over(t, js, thread.WithClock(clock))
+	agent := core.New(repeatSay("done"), core.Name("test-agent"))
+	worker := mustWorker(t, st, mustDefine(t, agent, thread.ModelTimeout(6*time.Second)))
+	s := mustCreateManual(t, ctx, st, agent)
+	turn, err := s.Send(ctx, core.User("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return js, worker, s, turn
+}
+
+// A wake whose claim was slow has no time for a step the budget fits: it
+// says again, not that the session cannot be served, and the next wake
+// answers.
+func TestWakeWithASlowClaimIsServable(t *testing.T) {
+	ctx := context.Background()
+	js, worker, s, turn := lateSession(t, ctx)
+	js.took.Store(int64(5 * time.Second))
+	for i := range 3 { // the first starts the turn, the others write nothing
+		if again, err := worker.Wake(ctx, s.Key(), thread.WakeBudget(10*time.Second)); err != nil || !again {
+			t.Fatalf("slow wake %d = %v, %v; want again", i+1, again, err)
+		}
+	}
+	js.took.Store(0)
+	if again, err := worker.Wake(ctx, s.Key(), thread.WakeBudget(10*time.Second)); err != nil || again || stateNow(turn) != thread.TurnAnswered {
+		t.Fatalf("the next wake = %v, %v (turn %v); want the answer", again, err, stateNow(turn))
+	}
+}
+
+// Run does not spin on a session whose claims are slow each time: it
+// rests the key after a wake that had no time for a step, and serves it
+// once a claim is quick, with nothing sent to it.
+func TestRunRestsASessionWhoseClaimsAreSlow(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	js, worker, _, turn := lateSession(t, ctx)
+	js.took.Store(int64(5 * time.Second))
+	wait := thread.RunWorker(ctx, worker, thread.WakeBudget(10*time.Second))
+	defer func() {
+		cancel()
+		if err := wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	quiet := func() {
+		t.Helper()
+		qctx, stop := context.WithTimeout(ctx, 10*time.Second)
+		defer stop()
+		if err := thread.WorkerQuiet(qctx, worker); err != nil {
+			t.Fatalf("the Run does not come to rest: %v after %d claims", err, js.claims.Load())
+		}
+	}
+	quiet()
+	if n, _ := thread.WorkerKeys(worker); n != 1 {
+		t.Fatalf("%d keys rest, want the session", n)
+	}
+	js.took.Store(0)
+	js.clock.Advance(time.Second)
+	if err := thread.SweepWorker(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	quiet()
+	if got := stateNow(turn); got != thread.TurnAnswered {
+		t.Fatalf("the turn is %v after a quick claim, want answered", got)
+	}
+}
+
 // claimCounter counts the claims and listings a store is asked for (a
 // header read is a listing).
 type claimCounter struct {

@@ -38,7 +38,26 @@ func Canonicalize(raw []byte) ([]byte, error) { return canonicalize(raw, 0) }
 
 // canonicalize is Canonicalize for a value nested depth levels inside the
 // document being written, so the whole document stays within maxDepth.
+// The bytes it returns are never raw's own.
 func canonicalize(raw []byte, depth int) ([]byte, error) {
+	if out, ok := scanRewrite(raw, depth); ok {
+		return out, nil
+	}
+	return rewrite(raw, depth)
+}
+
+// canonicalView is canonicalize for a caller that only reads the result:
+// raw itself when it is in canonical form.
+func canonicalView(raw []byte, depth int) ([]byte, error) {
+	if isCanonical(raw, depth) {
+		return raw, nil
+	}
+	return canonicalize(raw, depth)
+}
+
+// rewrite is canonicalize for any raw: it reads every token and writes the
+// canonical form anew.
+func rewrite(raw []byte, depth int) ([]byte, error) {
 	if !utf8.Valid(raw) {
 		return nil, Errorf(ErrNotCanonical, "invalid UTF-8")
 	}

@@ -135,10 +135,11 @@ type run struct {
 	t     *testing.T
 	b     backend
 	p     path
-	open  Opener        // handles on the run's backing store
-	store journal.Store // the harness's own handle
-	turn1 string        // the first turn's id, minted by Send
-	ws    journal.Store // what workers use; r.store unless wrapped
+	open  Opener            // handles on the run's backing store
+	store journal.Store     // the harness's own handle
+	turn1 string            // the first turn's id, minted by Send
+	rows  map[string]uint64 // dedupe key -> the seq its first offer got (sameRow)
+	ws    journal.Store     // what workers use; r.store unless wrapped
 	clk   *clock
 	hdr   journal.Header
 	k     journal.SessionKey
@@ -189,18 +190,50 @@ func newRunIn(t *testing.T, b backend, p path, open Opener, s journal.Store, clk
 	}
 	r := &run{t: t, b: b, p: p, open: open, store: s, ws: s, clk: clk, hdr: h, k: journal.SessionKey{Namespace: h.Namespace, ID: h.ID},
 		world: enginetest.NewWorld(), ids: newBoundaryIDs(s, journal.SessionKey{Namespace: h.Namespace, ID: h.ID}),
-		zombies: map[string]bool{}, answered: map[string]bool{}}
-	turn1, _, err := engine.Inbox{Store: s}.Send(ctx, r.k, user, "msg1", core.User("refund order 7"))
+		zombies: map[string]bool{}, answered: map[string]bool{}, rows: map[string]uint64{}}
+	turn1, row, err := engine.Inbox{Store: s}.Send(ctx, r.k, user, "msg1", core.User("refund order 7"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.turn1 = turn1
+	if !r.sameRow("msg1", row) {
+		t.Fatalf("offer msg1: row %d is not the row the inbox holds, or has no seq", row.Seq)
+	}
 	if p.cancelFirst {
 		if _, err := (engine.Inbox{Store: s}).Cancel(ctx, r.k, user, "c0", turn1); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return r
+}
+
+// sameRow reports whether row is the one the first offer under dedupe key
+// got, in this run: the first call for a key sets it. The seqs themselves
+// are the store's (gaps are allowed): never 0, above every earlier key's,
+// and the ones Inbox gives.
+func (r *run) sameRow(key string, row journal.InboxRow) bool {
+	seq := row.Seq
+	in, err := r.store.Inbox(ctx, r.k, 0)
+	if err != nil {
+		return false
+	}
+	for _, i := range in {
+		if i.DedupeKey == row.DedupeKey && i.Seq != seq {
+			return false
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if first, ok := r.rows[key]; ok {
+		return seq == first
+	}
+	for _, earlier := range r.rows {
+		if seq <= earlier {
+			return false
+		}
+	}
+	r.rows[key] = seq
+	return seq != 0
 }
 
 // second opens another handle on the run's backing store: another
@@ -233,15 +266,21 @@ func (r *run) worker(s journal.Store, hooked bool) engine.Worker {
 
 func (r *run) fold() engine.State {
 	r.t.Helper()
-	rs, err := r.store.Read(ctx, r.k, 0, 0)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	s, err := engine.Fold(r.k.ID, rs)
+	s, err := r.tryFold()
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	return s
+}
+
+// tryFold is fold for a goroutine that is not the test's: Fatal would end
+// that goroutine alone, and what waits for it would wait forever.
+func (r *run) tryFold() (engine.State, error) {
+	rs, err := r.store.Read(ctx, r.k, 0, 0)
+	if err != nil {
+		return engine.State{}, err
+	}
+	return engine.Fold(r.k.ID, rs)
 }
 
 // pathTools returns path p's tools on world w and its model script.
@@ -436,7 +475,13 @@ func (r *run) watchTool(worker string, t engine.Tool) engine.Tool {
 		r.mu.Lock()
 		r.calls = append(r.calls, call{worker: worker, step: tc.Step, name: name, attempt: tc.Attempt})
 		r.mu.Unlock()
-		ts := r.fold().Steps[tc.Step]
+		st, err := r.tryFold()
+		if err != nil {
+			err = fmt.Errorf("check of the running tool %s: %w", name, err)
+			r.t.Error(err)
+			return nil, err
+		}
+		ts := st.Steps[tc.Step]
 		gated := false
 		if ts != nil {
 			for _, in := range ts.Intents {
@@ -564,7 +609,12 @@ func (r *run) answer(s engine.State) bool {
 		if r.wait == nil {
 			r.wait = w
 		}
-		_, err = engine.Inbox{Store: r.store}.Decide(ctx, r.k, user, fmt.Sprintf("d%d", len(r.answered)), engine.DecisionFor(w, r.p.answer), sk)
+		key := fmt.Sprintf("d%d", len(r.answered))
+		var row journal.InboxRow
+		row, err = engine.Inbox{Store: r.store}.Decide(ctx, r.k, user, key, engine.DecisionFor(w, r.p.answer), sk)
+		if err == nil && !r.sameRow(key, row) {
+			r.violate("offer %s: row %d is no new row", key, row.Seq)
+		}
 	}
 	if err != nil {
 		r.t.Fatal(err)

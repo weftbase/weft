@@ -54,6 +54,7 @@ type session struct {
 	parent string // the header's lineage parent session; "": none (List's Parent)
 
 	mu         sync.Mutex
+	readable   string // the header bytes checkHeader last accepted
 	minReader  journal.Proto
 	epoch      uint64
 	holder     string
@@ -65,6 +66,7 @@ type session struct {
 	inbox      []*journal.InboxRow
 	dedupe     map[string]uint64 // dedupe key -> inbox seq
 	unconsumed int
+	inboxFrom  int    // every row of inbox before it is consumed
 	held       int64  // journal.OfferRoom summed over the unconsumed rows
 	reserve    int64  // the last journal.Batch.Reserve
 	openTurn   string // the last journal.Batch.OpenTurn
@@ -106,14 +108,28 @@ func (s *Store) lock(k journal.SessionKey) (*session, error) {
 // readHeader decodes stored header bytes and refuses one this build
 // cannot read: a format other than 8 is a *journal.FormatError. It checks
 // the format and the canonical bytes only, never Header.Validate, which
-// only Create and Import run (J1). Stat, Read, Claim and Offer go
-// through it.
+// only Create and Import run (J1). Claim reads the header with it; Stat,
+// Read, Offer and Erase only judge it (checkHeader).
 func readHeader(hb []byte) (journal.Header, error) {
 	h, err := journal.DecodeStoredHeader(hb)
 	if err != nil {
 		return journal.Header{}, fmt.Errorf("memstore: decode header: %w", err)
 	}
 	return h, nil
+}
+
+// checkHeader is readHeader for a call that uses nothing of the header. It
+// decodes the same bytes once: it keeps a copy of the bytes it accepted,
+// and any others are judged anew.
+func (ss *session) checkHeader() error {
+	if ss.readable != "" && ss.readable == string(ss.header) {
+		return nil
+	}
+	if _, err := readHeader(ss.header); err != nil {
+		return err
+	}
+	ss.readable = string(ss.header)
+	return nil
 }
 
 // fence checks that tok is the session's current, live lease at now
@@ -202,7 +218,7 @@ func (s *Store) Stat(ctx context.Context, k journal.SessionKey) (journal.Stat, e
 		return journal.Stat{}, err
 	}
 	defer ss.mu.Unlock()
-	if _, err := readHeader(ss.header); err != nil {
+	if err := ss.checkHeader(); err != nil {
 		return journal.Stat{}, err
 	}
 	status := journal.StatusOpen
@@ -224,7 +240,7 @@ func (s *Store) Read(ctx context.Context, k journal.SessionKey, after uint64, li
 		return nil, err
 	}
 	defer ss.mu.Unlock()
-	if _, err := readHeader(ss.header); err != nil {
+	if err := ss.checkHeader(); err != nil {
 		return nil, err
 	}
 	rs := ss.records[min(after, uint64(len(ss.records))):]
@@ -388,6 +404,9 @@ func (s *Store) Append(ctx context.Context, k journal.SessionKey, c journal.Appe
 	for _, iseq := range b.Consume {
 		ss.inbox[iseq-1].ConsumedBy = seqs[0]
 	}
+	for ss.inboxFrom < len(ss.inbox) && ss.inbox[ss.inboxFrom].ConsumedBy != 0 {
+		ss.inboxFrom++
+	}
 	ss.held, ss.reserve, ss.openTurn = held, b.Reserve, b.OpenTurn
 	ss.unconsumed -= len(b.Consume)
 	ss.minReader = max(ss.minReader, b.MinReader)
@@ -422,7 +441,7 @@ func (s *Store) Offer(ctx context.Context, k journal.SessionKey, m journal.Inbox
 		return journal.InboxRow{}, err
 	}
 	defer ss.mu.Unlock()
-	if _, err := readHeader(ss.header); err != nil {
+	if err := ss.checkHeader(); err != nil {
 		return journal.InboxRow{}, err
 	}
 	if ss.erased {
@@ -466,7 +485,7 @@ func (s *Store) Inbox(ctx context.Context, k journal.SessionKey, limit int) ([]j
 	}
 	defer ss.mu.Unlock()
 	var out []journal.InboxRow
-	for _, r := range ss.inbox {
+	for _, r := range ss.inbox[ss.inboxFrom:] {
 		if limit > 0 && len(out) == limit {
 			break
 		}
@@ -499,7 +518,7 @@ func (s *Store) Erase(ctx context.Context, k journal.SessionKey, r journal.Recor
 		return 0, time.Time{}, err
 	}
 	defer ss.mu.Unlock()
-	if _, err := readHeader(ss.header); err != nil {
+	if err := ss.checkHeader(); err != nil {
 		return 0, time.Time{}, err
 	}
 	if ss.erased {
@@ -541,27 +560,59 @@ func (s *Store) Delete(ctx context.Context, k journal.SessionKey) error {
 	return nil
 }
 
+// entry is a session on its way into a List.
+type entry struct {
+	k  journal.SessionKey
+	hb []byte
+}
+
+// page collects the limit entries with the lowest ids of those added, in
+// any order; limit <= 0 is every one. It holds at most twice the limit, so
+// a page of a large store keeps the page, not every session, and it sorts
+// only when it is full, so a large limit costs no more than one sort of
+// all of them does.
+type page struct {
+	limit   int
+	compare func(a, b string) int
+	es      []entry
+	full    bool   // limit entries were kept by a sort:
+	last    string // the highest id among them. Any above it is not on the page.
+}
+
+func (p *page) add(e entry) {
+	if p.full && p.compare(e.k.ID, p.last) > 0 {
+		return
+	}
+	p.es = append(p.es, e)
+	if p.limit > 0 && len(p.es)/2 >= p.limit {
+		p.es = p.sorted()
+		p.full, p.last = true, p.es[p.limit-1].k.ID
+	}
+}
+
+// sorted is the page in id order.
+func (p *page) sorted() []entry {
+	slices.SortFunc(p.es, func(a, b entry) int { return p.compare(a.k.ID, b.k.ID) })
+	if p.limit > 0 && len(p.es) > p.limit {
+		return p.es[:p.limit]
+	}
+	return p.es
+}
+
 // List implements journal.Store.
 func (s *Store) List(ctx context.Context, q journal.ListQuery) ([]journal.ListEntry, error) {
 	if err := journal.ContextErr(ctx, "memstore"); err != nil {
 		return nil, err
 	}
-	type entry struct {
-		k  journal.SessionKey
-		hb []byte
-	}
-	var es []entry
+	p := page{limit: q.Limit, compare: strings.Compare}
 	s.mu.RLock()
 	for k, ss := range s.sessions {
 		if k.Namespace == q.Namespace && k.ID > q.After && (q.Parent == "" || ss.parent == q.Parent) {
-			es = append(es, entry{k, ss.header})
+			p.add(entry{k, ss.header})
 		}
 	}
 	s.mu.RUnlock()
-	slices.SortFunc(es, func(a, b entry) int { return strings.Compare(a.k.ID, b.k.ID) })
-	if q.Limit > 0 && len(es) > q.Limit {
-		es = es[:q.Limit]
-	}
+	es := p.sorted()
 	out := make([]journal.ListEntry, len(es))
 	for i, e := range es {
 		out[i] = journal.ListEntryOf(e.k, e.hb)

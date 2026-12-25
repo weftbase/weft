@@ -291,6 +291,21 @@ func decodeInput[In any](name string, args json.RawMessage, strict bool) (In, er
 	if len(bytes.TrimSpace(args)) == 0 || string(bytes.TrimSpace(args)) == "null" {
 		args = json.RawMessage("{}")
 	}
+	if !strict {
+		// Good arguments, the common case, take one pass. The copy is for
+		// an UnmarshalJSON of In's, which must not get the transcript's
+		// bytes.
+		err := json.Unmarshal(bytes.Clone(args), &in)
+		if err == nil {
+			return in, nil
+		}
+		if json.Valid(args) {
+			// Never read twice: an UnmarshalJSON may do something once.
+			return in, invalidInput(name, describeDecodeError(err, inputSchema(reflect.TypeFor[In]())), decodeErrorKind(err, false))
+		}
+		// Not JSON, so nothing of it was read: below, for its error.
+		in = *new(In)
+	}
 	dec := json.NewDecoder(bytes.NewReader(args))
 	if strict {
 		dec.DisallowUnknownFields()

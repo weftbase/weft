@@ -80,7 +80,7 @@ func CanonicalEnvelope(r Record) ([]byte, error) {
 	}
 	var head []byte
 	if t := bytes.TrimSpace(r.Head); len(t) > 0 {
-		h, err := canonicalize(t, 1) // a member of the envelope
+		h, err := canonicalView(t, 1) // a member of the envelope
 		if err != nil {
 			return nil, Errorf(err, "envelope head")
 		}
@@ -95,7 +95,7 @@ func CanonicalEnvelope(r Record) ([]byte, error) {
 	if len(r.Ext) > 0 {
 		ext = make([]member, 0, len(r.Ext))
 		for k, v := range r.Ext {
-			c, err := canonicalize(v, 2) // a member of the envelope's ext
+			c, err := canonicalView(v, 2) // a member of the envelope's ext
 			if err != nil {
 				return nil, Errorf(err, "envelope ext %q", k)
 			}
@@ -258,7 +258,7 @@ func checkHash(field, v, tag string) error {
 	if v == "" {
 		return nil
 	}
-	got, _, err := parseHash(v)
+	got, err := hashTag(v)
 	if err != nil {
 		return Errorf(err, "%s", field)
 	}
@@ -274,6 +274,14 @@ func checkHash(field, v, tag string) error {
 // (ErrNotCanonical); a malformed prev or commit fails as parseHash does.
 // Payload is left zero: it is stored beside the envelope.
 func DecodeEnvelope(b []byte) (Record, error) {
+	if r, ok := scanEnvelope(b); ok {
+		return r, nil
+	}
+	return decodeEnvelope(b)
+}
+
+// decodeEnvelope is DecodeEnvelope for any bytes.
+func decodeEnvelope(b []byte) (Record, error) {
 	var r Record
 	if err := json.Unmarshal(b, &r); err != nil {
 		return Record{}, Errorf(ErrNotCanonical, "decode envelope: %v", err)
@@ -292,6 +300,14 @@ func DecodeEnvelope(b []byte) (Record, error) {
 // only the exact canonical bytes of the decoded header. It does not check
 // the format or ids: a read path uses DecodeStoredHeader.
 func DecodeHeader(b []byte) (Header, error) {
+	if h, ok := scanHeader(b); ok {
+		return h, nil
+	}
+	return decodeHeader(b)
+}
+
+// decodeHeader is DecodeHeader for any bytes.
+func decodeHeader(b []byte) (Header, error) {
 	var h Header
 	if err := json.Unmarshal(b, &h); err != nil {
 		return Header{}, Errorf(ErrNotCanonical, "decode header: %v", err)
@@ -329,6 +345,9 @@ func headerFormat(b []byte) (int, error) {
 // thread header with no format key, reported as Got 0); only
 // a format-8 header is then decoded strictly, as DecodeHeader does.
 func DecodeStoredHeader(b []byte) (Header, error) {
+	if h, ok := scanHeader(b); ok && h.Format == Format {
+		return h, nil
+	}
 	f, err := headerFormat(b)
 	if err != nil {
 		return Header{}, err
@@ -336,5 +355,5 @@ func DecodeStoredHeader(b []byte) (Header, error) {
 	if f != Format {
 		return Header{}, &FormatError{Got: f}
 	}
-	return DecodeHeader(b)
+	return decodeHeader(b)
 }

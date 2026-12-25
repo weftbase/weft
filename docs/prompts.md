@@ -346,8 +346,15 @@ it. If it is required, their next run fails with `ErrPrompt` until a
 message brings it.
 
 If the new version declares a value with another type, a set value of the
-old type counts as not set. It is kept, and so is a value that is no
-longer declared: when you go back to the older file, it counts again.
+old type counts as not set. The value an earlier message set with the right
+type is used in its place, else the default. With no such earlier value it
+is kept, and so is a value that is no longer declared: when you go back to
+the older file, it counts again.
+This holds for an open run that goes on with its first prompt too, also for
+a value its own message set. Without a default such a value is missing, and
+the run ends failed with the calls that wait for an approval, as it does
+when its own message's values take the set over its size limit
+([moving an agent](#move-an-existing-agent-to-a-prompt-file)).
 
 ## Which version ran
 

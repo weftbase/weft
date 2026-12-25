@@ -272,8 +272,9 @@ read the inbox → plan one action (pure: journal + inbox + store's now)
         │  then a cancel, then decisions, then messages
         ▼
 execute: one append per decision point (rows it consumed ride the same append)
-        │  … read the inbox again before any dispatch, model call, expiry or
-        │  turn end that follows an append; plan; execute …
+        │  … read the inbox again before any intent, model call, expiry or
+        │  turn end that follows an append (before a call held back starts:
+        │  look for a stop alone); plan; execute …
         ▼
 Release with the next wake (a deadline, or now while work remains);
 refused while a row is unconsumed, so the loop drains it first
@@ -455,8 +456,8 @@ journal, stop at `engine.MaxAutoRetries` (3); past it a call that may have
 started ends `unknown`, one that never started under any attempt
 `canceled` ("dispatched N times and it never started", N its attempts).
 So `unknown` is recorded only for a call with a started mark on some
-attempt (or a fork's copy, the origin's call); a crash between a mark's commit and
-its handler's start is the one case where such a call did not in fact run
+attempt (or a fork's copy, the origin's call); a crash or a lost lease
+between a mark's commit and its handler's start is the one case where such a call did not in fact run
 (L3). A call
 cut off this way is recorded and the turn continues; a person closes it
 later (`UnknownCallHandle.Done`, `NotDone`; L2).
@@ -603,9 +604,14 @@ a maybe-started call found on resume ends `canceled` if `safe` and
 `unknown` otherwise (a `keyed` call is not retried under
 cancel); a child step ends `unknown` until the child answers (or
 `canceled` if the child was never created); the turn ends `canceled`. The
-inbox is read before each plan, not each dispatch, so intents committed
-before a cancel still dispatch. A cancel or steer for a turn not started
-yet waits for it. A `BusyInterrupt` or `BusyRollback` send writes no cancel
+inbox is read before a step's calls are written, not once per call: calls
+that start together with that write all run when the cancel is stored after
+that read. A call held back until later (`Parallelism`, `Sequential`,
+`MaxSubagents`) does not run once the cancel is stored: the wake looks for
+a stop right before it starts, after the results of the finished calls are
+stored. (If exactly this read fails, the call starts, and the stop is
+taken at the next read. Nor does the wake look before it creates a child
+while a call already marked started has yet to be dispatched.) A cancel or steer for a turn not started yet waits for it. A `BusyInterrupt` or `BusyRollback` send writes no cancel
 record: the felled turn's end and the new turn's start share one append,
 and its open calls settle as above. A Worker's shutdown writes nothing:
 when `ShutdownGrace` ends first it abandons the running wake, and the next

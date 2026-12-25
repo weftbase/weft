@@ -115,7 +115,7 @@ func (h Header) Validate() error {
 			}
 		}
 		if f.Hash != "" {
-			tag, _, err := parseHash(f.Hash)
+			tag, err := hashTag(f.Hash)
 			if err != nil {
 				return Errorf(err, "header fork_of hash")
 			}

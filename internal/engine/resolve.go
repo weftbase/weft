@@ -325,7 +325,7 @@ func checkResolved(r journal.Record, h journal.ToolResultHead) error {
 // conflictNoted folds the note of a tool's answer that does not agree with
 // a person's.
 func (s *State) conflictNoted(r journal.Record, inputID string) {
-	ts := s.Steps[r.Step]
+	ts := s.ownStep(r.Step)
 	if ts == nil {
 		return
 	}

@@ -75,8 +75,11 @@ Contents: [recovery and effects](#recovery-and-effects) ·
   earlier attempt that did (a mark) recovers by its class (re-run,
   `Reconcile`, or `unknown`): that earlier attempt may have taken effect.
   What remains is the instant between a mark's commit and its handlers'
-  start: a crash there still settles a call with no class `unknown`
-  (the mark says "may have started").
+  start: a crash or a lost lease there still settles a call with no class `unknown`
+  (the mark says "may have started"). A lease is also lost while its own
+  process is alive: a wake cut off by a shutdown renews it no more, so a
+  handler that ignores its canceled context can run beside the next
+  attempt of its call (L5).
 - **Why.** The mark must be durable before a handler starts, or it would
   prove nothing; no write can follow the start and still be before it.
 - **Host.** Nothing for calls that never started. For the remaining
@@ -116,10 +119,23 @@ Contents: [recovery and effects](#recovery-and-effects) ·
   deadline (`ttl_ms`) plus the lease TTL. A handler that ignores ctx
   cancellation can keep running past that moment and land after the
   re-run.
+  A shutdown shows it sooner. Once `ShutdownGrace` is over, or the `ctx` of
+  a `Wake` ended, the wake cancels its handlers and waits for them, and
+  renews its lease no more. A handler that ignores the cancel for longer
+  than the lease TTL is then still running when another Worker takes the
+  session. A call of an `Idempotent` or `IdempotentByKey` tool runs again
+  there, beside the first; a call of any other tool ends `unknown`, or as
+  its `Reconcile` says.
 - **Why.** Go cannot stop a goroutine; the window assumes handlers honour
-  ctx (core rule 9).
-- **Host.** Handlers must return when ctx ends. A tool whose handler cannot
-  must not have a `Reconcile` that answers "not found" for in-flight work.
+  ctx (core rule 9). weft does not hold the session for such a handler: one
+  that never returns would hold it for as long as its process lives.
+- **Host.** Handlers must return when ctx ends: pass it to every call they
+  make. For work that cannot stop, give `ShutdownGrace` more than the
+  longest call takes, and the process more than that before it is killed.
+  The receiver of an `IdempotentByKey` tool must be right when one key
+  arrives twice at the same moment, not only one after the other. A tool
+  whose handler cannot return must not have a `Reconcile` that answers "not
+  found" for in-flight work.
 
 ### L6. Through core, a handler's own error after its deadline reads `unknown`
 
@@ -414,8 +430,6 @@ Contents: [recovery and effects](#recovery-and-effects) ·
   the write would need the wake's own state.
 - **Host.** Authorize writers before they reach weft (L13).
 
-## Keys and trust
-
 ### L12d. A cancel from another process can take half a lease TTL
 
 - **What happens.** `Turn.Cancel` of a turn whose model call runs in
@@ -425,6 +439,21 @@ Contents: [recovery and effects](#recovery-and-effects) ·
 - **Why.** As L12a: the store tells other processes nothing.
 - **Host.** Cancel in the Worker's process where speed counts, or lower
   `thread.LeaseTTL` (L9).
+
+### L12e. An answer to an approval does not wait for the messages before it
+
+- **What happens.** A wake applies a person's answer before a waiting
+  message, whichever came first, and a message steered into the turn is
+  shown to the model only at its next call, after the approved call ran. A
+  customer writes "make it 40" while a person approves 50: 50 is paid.
+- **Why.** A message never answers an approval, and only the model could
+  tell that it changes the call.
+- **Host.** Show the approver what came in since, before you send the yes,
+  or send such a message with `thread.BusyInterrupt`
+  ([thread-operations.md](thread-operations.md), section 7, "Messages while
+  an approval waits").
+
+## Keys and trust
 
 ### L13. No authentication in weft
 
@@ -1042,8 +1071,11 @@ Contents: [recovery and effects](#recovery-and-effects) ·
   `RepairJSON`, `Files`) only resends, observes, repairs the answer or
   opens a message's files, and a
   middleware cannot be told apart from those by its type.
-- **Host.** Express per-step changes as tools, `ToolSource`, or a different
-  agent per session, and changes of the instructions per run as values of
+- **Host.** A step of a session cannot have tools of its own. A
+  `ToolSource` is read once per wake: every step of the wake shows and runs
+  what it returned then, and a change counts from the next wake on. Else
+  put what changes per step in what a tool returns, or use a different
+  agent per session, and express changes of the instructions per run as values of
   a prompt file (`thread.Instructions`, `thread.Values`; [prompts.md](prompts.md)). Keep model middleware to resending and observing: do
   not add, remove or rewrite tools or system text in it.
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"math"
 	"slices"
@@ -309,6 +310,7 @@ type ModelStep struct {
 	// ToolsHash is the hash of the tool list the model was shown
 	// (req.tools); "": unknown.
 	ToolsHash string
+	record    string // the id of its record, the one at Seq
 }
 
 // Intent is one tool intent record: one per attempt.
@@ -411,6 +413,7 @@ type Approval struct {
 // whole session (J12: effect records are found by seq, not by branch).
 type ToolStep struct {
 	Step string
+	at   [2]int // its model step: Turns[at[0]].Models[at[1]]
 	// Wait is the call's current approval wait: the latest rev, after
 	// any edit. nil: the call needed no approval.
 	Wait *Wait
@@ -693,38 +696,37 @@ type State struct {
 	async     []string               // the Async child steps, in intent order (planDeferred)
 	disputed  []string               // the steps a person called not done and the tool done, in record order (disputedCall)
 	notDone   bool                   // a person called some step not done
+	owned     map[string]bool        // the steps ownStep copied since the last Clone; nil: not kept (applyAll, wake.ownState)
 	rows      map[uint64]uint64      // the inbox row of each applied decision, grant and conflict note, by record seq (knewOf)
 }
 
-// Clone returns a private deep copy of s for a caller that will change
+// Clone returns a private copy of s for a caller that will change
 // it (ApplyTail, Apply, or a writer's own edits): nothing the copy
 // changes is seen by s, and nothing s changes is seen by the copy. The
 // copy shares with s only what the engine never writes in place, each
-// replaced whole when it changes: Queued.Input, Intent.Args and the
-// intent head's Authz, Result.Payload, Wait.Args, Turn.EndPayload, the
-// Content of every message, each GrantState's Actor, every Values and
-// Turn.Prompt, and the compaction records.
+// replaced whole when it changes: the tool steps the open turn does not
+// list (ownStep), ended turns' Models and Steers, Queued.Input,
+// Intent.Args and the intent head's Authz, Result.Payload, Wait.Args,
+// Turn.EndPayload, the Content of every message, each GrantState's Actor,
+// every Values and Turn.Prompt, the tree's nodes, and the compaction
+// records. A writer's own edits reach the open turn and its steps only.
 func (s *State) Clone() State {
 	c := *s
-	c.Turns = make([]Turn, len(s.Turns))
-	for i, t := range s.Turns {
-		t.Models = slices.Clone(t.Models)
-		for j := range t.Models {
-			t.Models[j].Tools = slices.Clone(t.Models[j].Tools)
-		}
-		t.Steers = slices.Clone(t.Steers)
-		c.Turns[i] = t
+	if s.Turns != nil {
+		c.Turns = make([]Turn, len(s.Turns), len(s.Turns)+1) // a wake starts one turn, as a rule
+		copy(c.Turns, s.Turns)
 	}
-	if s.Turns == nil {
-		c.Turns = nil
+	c.Steps = maps.Clone(s.Steps)
+	if t := c.open(); t != nil {
+		t.Models, t.Steers = slices.Clone(t.Models), slices.Clone(t.Steers)
+		for i := range t.Models {
+			t.Models[i].Tools = slices.Clone(t.Models[i].Tools)
+			for _, id := range t.Models[i].Tools {
+				c.Steps[id] = c.Steps[id].clone()
+			}
+		}
 	}
 	c.Queued = slices.Clone(s.Queued)
-	if s.Steps != nil {
-		c.Steps = make(map[string]*ToolStep, len(s.Steps))
-		for id, ts := range s.Steps {
-			c.Steps[id] = ts.clone()
-		}
-	}
 	c.Canceled = maps.Clone(s.Canceled)
 	c.Dropped = maps.Clone(s.Dropped)
 	c.Settled = maps.Clone(s.Settled)
@@ -762,7 +764,31 @@ func (s *State) Clone() State {
 	c.async = slices.Clone(s.async)
 	c.disputed = slices.Clone(s.disputed)
 	c.rows = maps.Clone(s.rows)
+	c.owned = nil
 	return c
+}
+
+// ownStep is the tool step id for a fold to change in place, nil when
+// there is none: whatever writes to a step, or through its Wait, takes it
+// here. A step may be shared with another State (Clone) unless the open
+// turn lists it, so its place in s is given to a copy first, once for as
+// long as s keeps owned.
+func (s *State) ownStep(id string) *ToolStep {
+	ts := s.Steps[id]
+	if ts == nil || s.owned[id] {
+		return ts
+	}
+	if t := s.open(); t != nil {
+		if at, ok := s.models[ts.Current().Model]; ok && at[0] == len(s.Turns)-1 && slices.Contains(t.Models[at[1]].Tools, id) {
+			return ts
+		}
+	}
+	ts = ts.clone()
+	s.Steps[id] = ts
+	if s.owned != nil {
+		s.owned[id] = true
+	}
+	return ts
 }
 
 // clone is a deep copy of t (State.Clone).
@@ -854,6 +880,9 @@ func FoldSession(h journal.Header, records []journal.StoredRecord) (State, error
 }
 
 func fold(s State, records []journal.StoredRecord) (State, error) {
+	if len(records) > 0 {
+		s.nodes = make(map[string]*node, len(records)) // one node a record: not grown step by step
+	}
 	if err := s.ApplyTail(records); err != nil {
 		return State{}, err
 	}
@@ -870,12 +899,25 @@ func fold(s State, records []journal.StoredRecord) (State, error) {
 // session cache) folds each new tail with it. On error s is left partly
 // applied and must be dropped.
 func (s *State) ApplyTail(records []journal.StoredRecord) error {
+	if err := s.applyAll(records); err != nil {
+		return err
+	}
+	return s.finish()
+}
+
+// applyAll applies records in order. Nobody takes a Clone of s meanwhile,
+// so a step copied for one record is s's own for the rest (ownStep).
+func (s *State) applyAll(records []journal.StoredRecord) error {
+	if s.owned == nil {
+		s.owned = map[string]bool{}
+		defer func() { s.owned = nil }()
+	}
 	for _, r := range records {
 		if err := s.Apply(r); err != nil {
 			return err
 		}
 	}
-	return s.finish()
+	return nil
 }
 
 // finish holds the rules that depend on where a fold stops rather than
@@ -930,8 +972,8 @@ func (s *State) passFork() {
 		return
 	}
 	s.forked = true
-	for _, ts := range s.Steps {
-		ts.evidence = s.fork
+	for id := range s.Steps {
+		s.ownStep(id).evidence = s.fork
 	}
 }
 
@@ -1061,7 +1103,7 @@ func (s *State) note(r journal.Record) {
 	if !childNote(h.Reason) {
 		return
 	}
-	if ts := s.Steps[r.Step]; ts != nil {
+	if ts := s.ownStep(r.Step); ts != nil {
 		ts.ChildAnswered = true
 		ts.reported(h.ChildUsage)
 	}
@@ -1077,7 +1119,7 @@ func (s *State) startMark(r journal.Record) error {
 		return err
 	}
 	for _, c := range h.Calls {
-		ts := s.Steps[c.Step]
+		ts := s.ownStep(c.Step)
 		if ts == nil {
 			continue
 		}
@@ -1155,11 +1197,12 @@ func (s *State) turnStart(r journal.Record) error {
 	}
 	s.Turns = append(s.Turns, t)
 	if h.InputID != "" {
-		for i, q := range s.Queued {
-			if q.InputID == h.InputID {
-				s.Queued = append(s.Queued[:i:i], s.Queued[i+1:]...)
-				break
-			}
+		i := slices.IndexFunc(s.Queued, func(q Queued) bool { return q.InputID == h.InputID })
+		switch {
+		case i == 0: // the oldest, as a rule: the others are not copied for each start
+			s.Queued = s.Queued[1:]
+		case i > 0:
+			s.Queued = append(s.Queued[:i:i], s.Queued[i+1:]...)
 		}
 	}
 	return nil
@@ -1244,7 +1287,7 @@ func (s *State) modelResult(r journal.Record) error {
 	}
 	s.models[r.Step] = [2]int{len(s.Turns) - 1, len(t.Models)}
 	resp.Provider = ProviderStamp{Provider: h.Provider, API: h.API, Model: h.Model}
-	m := ModelStep{Step: r.Step, Seq: r.Seq, Response: resp}
+	m := ModelStep{Step: r.Step, Seq: r.Seq, Response: resp, record: r.ID}
 	if h.Req != nil {
 		m.ToolsHash = h.Req.Tools
 	}
@@ -1341,7 +1384,7 @@ func (s *State) toolResult(r journal.Record) error {
 	if err := decodeHead(r.Head, &h); err != nil {
 		return err
 	}
-	ts := s.Steps[r.Step]
+	ts := s.ownStep(r.Step)
 	if ts == nil {
 		return errors.New("result with no intent or wait for its step")
 	}
@@ -1382,7 +1425,7 @@ func (s *State) approved(r journal.Record) error {
 	if err := decodeHead(r.Head, &h); err != nil {
 		return err
 	}
-	ts := s.Steps[r.Step]
+	ts := s.ownStep(r.Step)
 	if ts == nil || !ts.Open() || s.open() == nil || h.Outcome != OutcomeApprove || h.WaitID != ts.Wait.Head.WaitID {
 		return errors.New("approved decision for no open wait")
 	}
@@ -1411,7 +1454,7 @@ func (s *State) decision(r journal.Record) (known bool, err error) {
 	default:
 		return false, nil
 	}
-	ts := s.Steps[r.Step]
+	ts := s.ownStep(r.Step)
 	if ts == nil || !ts.Open() || s.open() == nil || h.WaitID != ts.Wait.Head.WaitID || h.Commitment != ts.Wait.Head.Commitment {
 		return true, errors.New("applied decision for no open wait")
 	}
@@ -1582,10 +1625,10 @@ func (s *State) step(id, model string) (*ToolStep, error) {
 	if s.open() == nil || pos[0] != len(s.Turns)-1 {
 		return nil, errors.New("tool record outside its model step's open turn")
 	}
-	if ts := s.Steps[id]; ts != nil {
+	if ts := s.ownStep(id); ts != nil { // an ended turn's, if the journal uses its id again
 		return ts, nil
 	}
-	ts := &ToolStep{Step: id}
+	ts := &ToolStep{Step: id, at: pos}
 	s.Steps[id] = ts
 	m := &s.Turns[pos[0]].Models[pos[1]]
 	m.Tools = append(m.Tools, id)
@@ -1629,18 +1672,36 @@ func decodeHead(h json.RawMessage, v any) error {
 // (dropping another's signature, J13) is the adapter's job. Pure.
 func Transcript(s State) []core.Message {
 	its := s.modelContext(s.Leaf)
-	out := slices.Grow([]core.Message(nil), len(its)) // nil when it holds nothing
-	for _, m := range its {
-		out = append(out, m.msg)
+	if len(its) == 0 {
+		return nil
 	}
-	return out
+	return msgsOf(its)
 }
 
 // items is the transcript along the path to leaf, each message with the
 // record that owns it (a tool message: its model step's).
 func (s *State) items(leaf string) []item {
 	on := s.line(leaf)
-	late := s.lateAnswers(on)
+	return s.itemsOn(on, s.lateAnswers(leaf, on))
+}
+
+// tail is the end of items(leaf): every item at seq from or after it, and
+// maybe some before. It reads the records of the turn from is in and the
+// turns after it, not the whole path: a turn's records stay on one line.
+func (s *State) tail(leaf string, from uint64) []item {
+	var start uint64
+	for i := len(s.Turns) - 1; i >= 0; i-- {
+		if s.Turns[i].StartSeq <= from {
+			start = s.Turns[i].StartSeq
+			break
+		}
+	}
+	return s.itemsOn(s.lineFrom(leaf, start), s.lateAnswers(leaf, nil))
+}
+
+// itemsOn is the transcript of the records on the line on, or on the end
+// of one that starts with a turn, with the late answers as late has them.
+func (s *State) itemsOn(on line, late lateShown) []item {
 	out := make([]item, 0, len(on)/2) // about two records to a message
 	extras, news := s.extras, late.news
 	// flush adds what stands between the turns' messages and is older
@@ -1668,9 +1729,9 @@ func (s *State) items(leaf string) []item {
 			out = append(out, item{shown: shown{seq: seq, msg: m}, id: id})
 		}
 	}
-	for _, t := range s.Turns {
-		if start := s.nodes[t.Start].seq; on.has(start) {
-			s.turnMessages(&t, start, late.stays, add)
+	for i := range s.Turns {
+		if t := &s.Turns[i]; len(on) > 0 && t.StartSeq >= on[0].seq && on.has(t.StartSeq) {
+			s.turnMessages(t, t.StartSeq, late.stays, add)
 		}
 	}
 	flush(math.MaxUint64)
@@ -1684,7 +1745,7 @@ func (s *State) items(leaf string) []item {
 // call's result, and no message tells of it. Pure.
 func TurnMessages(s State, t *Turn) []core.Message {
 	var out []core.Message
-	s.turnMessages(t, s.nodes[t.Start].seq, nil, func(_ uint64, m core.Message) {
+	s.turnMessages(t, s.node(t.Start).seq, nil, func(_ uint64, m core.Message) {
 		if !silent(m) {
 			out = append(out, m)
 		}
@@ -1714,8 +1775,11 @@ func (s *State) turnMessages(t *Turn, start uint64, stays map[string]Result, add
 	for i, m := range t.Models {
 		add(m.Seq, m.Response.Message)
 		var results []core.Part
-		for _, part := range s.results(m, stays) {
-			results = append(results, part)
+		if len(m.Tools) > 0 {
+			results = make([]core.Part, 0, len(m.Tools))
+			for part := range s.results(m, stays) {
+				results = append(results, part)
+			}
 		}
 		if len(results) > 0 {
 			add(m.Seq, core.Message{Role: core.RoleTool, Content: results})
@@ -1727,19 +1791,21 @@ func (s *State) turnMessages(t *Turn, start uint64, stays map[string]Result, add
 // results are the settled results of model step m's calls as the model
 // reads them, in record order; a call with no result yet is left out, and
 // one in stays shows that result (lateShown).
-func (s *State) results(m ModelStep, stays map[string]Result) []core.ToolResultPart {
-	var out []core.ToolResultPart
-	for _, id := range m.Tools {
-		res, ok := s.Steps[id].Settled()
-		if !ok {
-			continue
+func (s *State) results(m ModelStep, stays map[string]Result) iter.Seq[core.ToolResultPart] {
+	return func(yield func(core.ToolResultPart) bool) {
+		for _, id := range m.Tools {
+			res, ok := s.Steps[id].Settled()
+			if !ok {
+				continue
+			}
+			if unknown, ok := stays[id]; ok {
+				res = unknown
+			}
+			if !yield(s.ResultPart(id, res)) {
+				return
+			}
 		}
-		if unknown, ok := stays[id]; ok {
-			res = unknown
-		}
-		out = append(out, s.ResultPart(id, res))
 	}
-	return out
 }
 
 // ResultPart is result r of tool step step as the model reads it: its
@@ -1816,15 +1882,14 @@ const editedLine = "EDITED: the call ran with the arguments "
 // 0033): "OUTCOME_UNKNOWN: <detail>; <UnknownText>". A person's answer
 // (Result.Resolved) reads as a sentence about it (personText).
 func resultPart(call, name string, r Result) core.ToolResultPart {
-	p := core.ToolResultPart{CallID: call, Name: name, Content: string(r.Payload)}
+	p := core.ToolResultPart{CallID: call, Name: name}
 	if r.Resolved != "" {
 		p.Content, p.IsError = personText(r), r.Status != journal.ToolOK
 		return p
 	}
 	if r.Status == journal.ToolOK {
-		var text string
-		if json.Unmarshal(r.Payload, &text) == nil {
-			p.Content = text
+		if json.Unmarshal(r.Payload, &p.Content) != nil {
+			p.Content = string(r.Payload)
 		}
 		return p
 	}
@@ -1834,6 +1899,7 @@ func resultPart(call, name string, r Result) core.ToolResultPart {
 		Detail string  `json:"detail"`
 	}
 	if json.Unmarshal(r.Payload, &e) != nil || e.Error == nil {
+		p.Content = string(r.Payload)
 		return p
 	}
 	p.Content = *e.Error

@@ -33,25 +33,39 @@ var hashTags = map[string]int{
 // build does not know (ErrUnknownHashTag) and a digest that is not
 // lowercase hex of the tag's length (ErrBadHash).
 func parseHash(s string) (tag string, digest []byte, err error) {
+	if tag, err = hashTag(s); err != nil {
+		return "", nil, err
+	}
+	digest, _ = hex.DecodeString(s[len(tag)+1:]) // even-length lowercase hex, checked above
+	return tag, digest, nil
+}
+
+// hashTag is parseHash for a caller that needs only the tag.
+func hashTag(s string) (tag string, err error) {
 	i := strings.IndexByte(s, ':')
 	if i <= 0 {
-		return "", nil, Errorf(ErrUntaggedHash, "%q", s)
+		return "", Errorf(ErrUntaggedHash, "%q", s)
 	}
 	tag, h := s[:i], s[i+1:]
 	n, ok := hashTags[tag]
 	if !ok {
-		return "", nil, Errorf(ErrUnknownHashTag, "%q", tag)
+		return "", Errorf(ErrUnknownHashTag, "%q", tag)
 	}
 	if len(h) != 2*n {
-		return "", nil, Errorf(ErrBadHash, "%s digest has %d hex digits, want %d", tag, len(h), 2*n)
+		return "", Errorf(ErrBadHash, "%s digest has %d hex digits, want %d", tag, len(h), 2*n)
 	}
 	for j := 0; j < len(h); j++ {
 		if c := h[j]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return "", nil, Errorf(ErrBadHash, "%s digest is not lowercase hex", tag)
+			return "", Errorf(ErrBadHash, "%s digest is not lowercase hex", tag)
 		}
 	}
-	d, _ := hex.DecodeString(h) // h is even-length lowercase hex, checked above
-	return tag, d, nil
+	return tag, nil
+}
+
+// taggedHash writes a digest as "tag:hex".
+func taggedHash(tag string, digest []byte) string {
+	var buf [8 + 2*sha256.Size]byte
+	return string(hex.AppendEncode(append(append(buf[:0], tag...), ':'), digest))
 }
 
 // ChainHash returns the h1 hash of stored bytes: the canonical header
@@ -67,7 +81,7 @@ func parseHash(s string) (tag string, digest []byte, err error) {
 // chain to match. No verifier is built on it.
 func ChainHash(stored []byte) string {
 	sum := sha256.Sum256(stored)
-	return TagH1 + ":" + hex.EncodeToString(sum[:])
+	return taggedHash(TagH1, sum[:])
 }
 
 // commitDomain separates payload commitments from every other use of the
@@ -93,5 +107,5 @@ func Commit(salt, payload []byte) (string, error) {
 	m := hmac.New(sha256.New, salt)
 	m.Write([]byte(commitDomain))
 	m.Write(payload)
-	return TagM1 + ":" + hex.EncodeToString(m.Sum(nil)), nil
+	return taggedHash(TagM1, m.Sum(nil)), nil
 }

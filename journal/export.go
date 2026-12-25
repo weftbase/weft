@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
+	"unicode/utf8"
 )
 
 // The canonical export form (J16, V-23) is jsonl: a create
@@ -95,6 +97,10 @@ func Export(ctx context.Context, s Store, k SessionKey, w io.Writer) error {
 	if err := writeExportLine(bw, createLine(hb, st.MinReader, st.OpenTurn, st.Reserve)); err != nil {
 		return err
 	}
+	var line []byte // one buffer for every line
+	// One Read is one snapshot: an Erase between two pages gives an export
+	// that holds the payloads of the first page only. So a smaller page
+	// would split more sessions.
 	const page = 1000
 	for after := uint64(0); after < st.HeadSeq; {
 		rs, err := s.Read(ctx, k, after, int(min(page, st.HeadSeq-after)))
@@ -108,11 +114,10 @@ func Export(ctx context.Context, s Store, k SessionKey, w io.Writer) error {
 			if r.Seq != after+1 {
 				return missingRecord(ctx, s, k, st, after+1)
 			}
-			l, err := recordLine(r.Envelope, r.Payload)
-			if err != nil {
+			if line, err = appendRecordLine(line[:0], r.Envelope, r.Payload); err != nil {
 				return err
 			}
-			if err := writeExportLine(bw, l); err != nil {
+			if err := writeExportLine(bw, line); err != nil {
 				return err
 			}
 			after = r.Seq
@@ -163,7 +168,11 @@ func missingRecord(ctx context.Context, s Store, k SessionKey, st Stat, seq uint
 }
 
 func writeExportLine(w *bufio.Writer, l []byte) error {
-	if _, err := w.Write(append(l, '\n')); err != nil {
+	_, err := w.Write(l)
+	if err == nil {
+		err = w.WriteByte('\n')
+	}
+	if err != nil {
 		return fmt.Errorf("journal: export: %w", err)
 	}
 	return nil
@@ -229,35 +238,57 @@ func createLine(hb []byte, minReader Proto, openTurn string, reserve int64) []by
 	return append(out, '}')
 }
 
-// recordLine is the export line of one record, without the newline. The
+// appendRecordLine appends the export line of one record, without the newline. The
 // envelope is spliced in as stored, never re-walked inside the line, so
 // the line's own nesting does not count against the envelope's depth
 // budget: what any store accepts, a line holds (J16).
-func recordLine(env []byte, p PayloadRef) ([]byte, error) {
-	pb, err := marshalCanonical(p)
-	if err != nil {
-		return nil, Errorf(err, "export payload")
+func appendRecordLine(out, env []byte, p PayloadRef) ([]byte, error) {
+	for _, f := range [...]string{p.State, p.Codec, p.KeyRef, p.Blob} {
+		if !utf8.ValidString(f) {
+			return nil, Errorf(Errorf(ErrNotCanonical, "string is not valid UTF-8"), "export payload")
+		}
 	}
-	out := make([]byte, 0, len(env)+len(pb)+48)
+	out = slices.Grow(out, len(env)+base64.StdEncoding.EncodedLen(len(p.Inline))+len(p.State)+len(p.Codec)+len(p.KeyRef)+len(p.Blob)+160)
 	out = append(out, `{"envelope":`...)
 	out = append(out, env...)
 	out = append(out, `,"op":"record","payload":`...)
-	out = append(out, pb...)
-	return append(out, '}'), nil
+	w := objWriter{out: out} // PayloadRef's members in key order
+	w.str("blob", p.Blob)
+	w.str("codec", p.Codec)
+	if len(p.Inline) > 0 {
+		w.key("inline")
+		w.out = append(base64.StdEncoding.AppendEncode(append(w.out, '"'), p.Inline), '"')
+	}
+	w.str("key_ref", p.KeyRef)
+	if p.Size != 0 {
+		w.key("size")
+		w.out = strconv.AppendInt(w.out, p.Size, 10)
+	}
+	w.str("state", p.State)
+	return append(w.close(), '}'), nil
 }
 
 // canonicalObject reports whether b is a JSON object in canonical form.
 func canonicalObject(b []byte) bool {
-	c, err := Canonicalize(b)
+	c, err := canonicalView(b, 0)
 	return err == nil && c[0] == '{' && bytes.Equal(c, b)
 }
 
 // decodeExportLine decodes one export line, without its newline. It
-// accepts only the exact bytes createLine or recordLine write for what it
+// accepts only the exact bytes createLine or appendRecordLine write for what it
 // decoded, with a header or envelope that is a canonical object; anything
 // else is ErrCorrupt. It checks structure only: ReadExport and the store
 // that imports the export check the bytes it carries.
 func decodeExportLine(b []byte) (exportLine, error) {
+	return new(exportReader).decode(b)
+}
+
+// exportReader keeps the two buffers a read of many lines reuses. No line
+// it decodes shares memory with them.
+type exportReader struct{ line, again []byte }
+
+// decode is decodeExportLine.
+func (x *exportReader) decode(b []byte) (exportLine, error) {
 	var l exportLine
 	if err := json.Unmarshal(b, &l); err != nil {
 		return exportLine{}, Errorf(ErrCorrupt, "export line: %v", err)
@@ -274,9 +305,10 @@ func decodeExportLine(b []byte) (exportLine, error) {
 			return exportLine{}, Errorf(ErrCorrupt, "record line holds no canonical envelope object")
 		}
 		var err error
-		if again, err = recordLine(l.Envelope, l.Payload); err != nil {
+		if again, err = appendRecordLine(x.again[:0], l.Envelope, l.Payload); err != nil {
 			return exportLine{}, Errorf(ErrCorrupt, "record line: %v", err)
 		}
+		x.again = again
 	default:
 		return exportLine{}, Errorf(ErrCorrupt, "export line op %q", l.Op)
 	}
@@ -302,11 +334,13 @@ func maxExportLineBytes() int {
 	return MaxEnvelopeBytes + base64.StdEncoding.EncodedLen(MaxInlineBytes) + 4*maxEscape*MaxOfferFieldBytes + len(framing)
 }
 
-// readExportLine reads one line of at most limit bytes, newline
+// next reads one line of at most limit bytes, newline
 // included, holding no more than that: a longer line is ErrCorrupt. At
-// the end of r it returns what it read with io.EOF.
-func readExportLine(br *bufio.Reader, n, limit int) ([]byte, error) {
-	var line []byte
+// the end of r it returns what it read with io.EOF. The line lives until
+// the next call.
+func (x *exportReader) next(br *bufio.Reader, n, limit int) ([]byte, error) {
+	line := x.line[:0]
+	defer func() { x.line = line }()
 	for {
 		frag, err := br.ReadSlice('\n')
 		if len(line)+len(frag) > limit {
@@ -332,8 +366,9 @@ func ReadExport(r io.Reader) (Exported, error) {
 	br := bufio.NewReader(r)
 	limit := maxExportLineBytes()
 	var x Exported
+	var lines exportReader
 	for n := 1; ; n++ {
-		b, err := readExportLine(br, n, limit)
+		b, err := lines.next(br, n, limit)
 		if errors.Is(err, ErrCorrupt) {
 			return Exported{}, err
 		}
@@ -349,7 +384,7 @@ func ReadExport(r io.Reader) (Exported, error) {
 		if err != nil {
 			return Exported{}, fmt.Errorf("journal: read export: %w", err)
 		}
-		l, err := decodeExportLine(b[:len(b)-1])
+		l, err := lines.decode(b[:len(b)-1])
 		if err != nil {
 			return Exported{}, Errorf(err, "export line %d", n)
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
@@ -473,5 +474,96 @@ func TestExportOfASessionCreatedAgain(t *testing.T) {
 	xappend(t, mem, k, journal.AppendCond{Token: l.Token}, journal.Batch{Records: []journal.Record{xrec(t, "r1", xhello), xrec(t, "r2", xhello)}})
 	if err := journal.Export(t.Context(), &anew{Store: mem}, k, io.Discard); !errors.Is(err, journal.ErrNotFound) || errors.Is(err, journal.ErrCorrupt) {
 		t.Errorf("the export gives %v, want ErrNotFound", err)
+	}
+}
+
+// erasesAfterRead is a store whose session is erased once one Read gave
+// records.
+type erasesAfterRead struct {
+	journal.Store
+	erase sync.Once
+}
+
+func (s *erasesAfterRead) Read(ctx context.Context, k journal.SessionKey, after uint64, limit int) ([]journal.StoredRecord, error) {
+	rs, err := s.Store.Read(ctx, k, after, limit)
+	if err == nil && len(rs) > 0 {
+		s.erase.Do(func() {
+			_, _, err = s.Erase(ctx, k, journal.Record{ID: "e1", Kind: journal.KindErasure, V: 1, Flags: journal.FlagCritical})
+		})
+	}
+	return rs, err
+}
+
+// TestExportIsOneReadUpTo1000Records: an Erase while a session of at most
+// 1000 records is exported leaves the export whole, with every payload.
+func TestExportIsOneReadUpTo1000Records(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{101, 1000} {
+		clk := newXClock()
+		mem := memstore.New(clk.Now)
+		k := xcreate(t, mem, "s1")
+		l := xclaim(t, mem, k)
+		var rs []journal.Record
+		for i := range n {
+			rs = append(rs, xrec(t, fmt.Sprint("r", i), xhello))
+		}
+		xappend(t, mem, k, journal.AppendCond{Token: l.Token}, journal.Batch{Records: rs})
+		x, err := journal.ReadExport(bytes.NewReader(export(t, &erasesAfterRead{Store: mem}, k)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		present := 0
+		for _, r := range x.Records {
+			if r.Payload.State == journal.PayloadPresent {
+				present++
+			}
+		}
+		if len(x.Records) != n || present != n {
+			t.Errorf("export of %d records erased meanwhile: %d records, %d payloads", n, len(x.Records), present)
+		}
+	}
+}
+
+// TestExportManySizes: records of very different sizes, over two pages,
+// are exported and read back each with its own bytes.
+func TestExportManySizes(t *testing.T) {
+	t.Parallel()
+	clk := newXClock()
+	s := memstore.New(clk.Now)
+	k := xcreate(t, s, "s1")
+	l := xclaim(t, s, k)
+	const n, large = 1200, 60_000
+	var rs []journal.Record
+	for i := range n {
+		size := i % 7
+		if i%3 == 0 && i > 200 {
+			size = large + i
+		}
+		rs = append(rs, xrec(t, fmt.Sprint("r", i), bytes.Repeat([]byte{byte(i)}, size)))
+	}
+	xappend(t, s, k, journal.AppendCond{Token: l.Token}, journal.Batch{Records: rs})
+	out := export(t, s, k)
+	x, err := journal.ReadExport(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.Read(xctx, k, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(x.Records) != n || len(stored) != n {
+		t.Fatalf("%d records exported of %d", len(x.Records), len(stored))
+	}
+	for i, r := range stored {
+		if !bytes.Equal(x.Records[i].Envelope, r.Envelope) || !bytes.Equal(x.Records[i].Payload.Inline, rs[i].Payload.Inline) {
+			t.Fatalf("record %d read back with other bytes", i+1)
+		}
+	}
+	back := memstore.New(clk.Now)
+	if _, err := back.Import(xctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(export(t, back, k), out) {
+		t.Error("the export changed through an import")
 	}
 }

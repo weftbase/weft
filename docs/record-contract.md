@@ -1084,7 +1084,8 @@ An agent's `core.Content(false)` reaches its own lines before any
 destination does: `core.Logger`'s `tool call` line names an error
 result's size (`err_bytes`) instead of its text (`err`), and
 `mw.Audit`'s line `err_bytes` and the `*core.ToolError`'s `code`
-instead of `err` and `cause` — a content-on destination could
+instead of `err` and `cause`, and so does a session's warning about a
+person's edit the tool does not take — a content-on destination could
 otherwise store what the agent keeps out of its records.
 
 Every slog level goes to the pipeline — the bridge has no level of its

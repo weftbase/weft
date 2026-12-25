@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,7 +42,7 @@ import (
 // stale again (it sat at v0.3.6 through the v0.5.0 release once).
 const (
 	instrumentationName = "github.com/weftbase/weft/core"
-	version             = "v0.29.0"
+	version             = "v0.29.1"
 )
 
 // The weft.* span attributes and the slog line keys, pinned by tests and
@@ -1057,6 +1058,19 @@ type recorder struct {
 	// (deliver is synchronous) for the step_finish record's
 	// gen_ai.response.model.
 	stepModel string
+
+	// The metadata attributes every record of the run carries
+	// (metadata), rendered at its first record.
+	mdOnce sync.Once
+	md     []attribute.KeyValue
+}
+
+// metadata is metadataAttrs of the run's context, rendered once: every
+// record goes out on that context or one the loop made from it, and the
+// metadata is placed before the recorder exists. Read only.
+func (r *recorder) metadata(ctx context.Context) []attribute.KeyValue {
+	r.mdOnce.Do(func() { r.md = metadataAttrs(ctx) })
+	return r.md
 }
 
 // captureOn resolves the content question for one emission: the agent's
@@ -1150,6 +1164,20 @@ func (r *recorder) noteDenied() {
 	}
 }
 
+// recordAttrs is the room for a record's attributes: more than most
+// records carry.
+const recordAttrs = 20
+
+// recordJSON is json.Marshal as a string, for a record's body, without the
+// copy from bytes.
+func recordJSON(v any) (string, error) {
+	var b strings.Builder
+	if err := json.NewEncoder(&b).Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(b.String(), "\n"), nil
+}
+
 // recordEvent reports one event from deliver, after the taps and before
 // the sink. Nested is not reported: the child run emitted (or dropped)
 // its own records, and recording the parent's wrapper copy would store
@@ -1188,18 +1216,19 @@ func (r *recorder) recordEvent(ctx context.Context, ev Event) {
 	if !r.captureOn(ctx) {
 		body, content = StripContent(ev), contentNone
 	}
-	b, err := json.Marshal(body)
+	b, err := recordJSON(eventWire(body))
 	if err != nil {
 		return // an event that cannot encode is dropped, never fatal
 	}
-	rec.SetBody(attribute.StringValue(string(b)))
+	rec.SetBody(attribute.StringValue(b))
 
-	attrs := []attribute.KeyValue{
+	var room [recordAttrs]attribute.KeyValue // on the stack: the record copies them
+	attrs := append(room[:0],
 		attrRecord.String(kind),
 		attrRunID.String(r.runID),
 		attrEventType.String(eventDiscriminator(ev)),
 		attrContent.String(content),
-	}
+	)
 	if r.agent != "" {
 		attrs = append(attrs, semconv.GenAIAgentName(r.agent))
 	}
@@ -1257,7 +1286,7 @@ func (r *recorder) recordEvent(ctx context.Context, ev Event) {
 		}
 		attrs = append(attrs, attrVersion.String(version))
 	}
-	attrs = append(attrs, metadataAttrs(ctx)...)
+	attrs = append(attrs, r.metadata(ctx)...)
 	rec.AddAttributes(attrs...)
 	r.emitLog(ctx, rec)
 }
@@ -1282,7 +1311,7 @@ func (r *recorder) recordMessages(ctx context.Context, step int, msgs []Message,
 	if !r.logEnabled(ctx, log.EnabledParameters{EventName: eventNameMessages}) {
 		return
 	}
-	b, err := json.Marshal(msgs)
+	b, err := recordJSON(messagesWire(msgs))
 	if err != nil {
 		return
 	}
@@ -1294,22 +1323,23 @@ func (r *recorder) recordMessages(ctx context.Context, step int, msgs []Message,
 	rec.SetTimestamp(time.Now())
 	rec.SetEventName(eventNameMessages)
 	rec.SetSeverity(log.SeverityInfo)
-	rec.SetBody(attribute.StringValue(string(b)))
-	attrs := []attribute.KeyValue{
+	rec.SetBody(attribute.StringValue(b))
+	var room [recordAttrs]attribute.KeyValue
+	attrs := append(room[:0],
 		attrRecord.String("messages"),
 		attrRunID.String(r.runID),
 		attrContent.String(contentFull),
 		attrStepIndex.Int(step),
 		attrMessagesIndex.Int64(idx),
 		attrMessagesCount.Int(len(msgs)),
-	}
+	)
 	if input {
 		attrs = append(attrs, attrMessagesInput.Bool(true))
 	}
 	if r.agent != "" {
 		attrs = append(attrs, semconv.GenAIAgentName(r.agent))
 	}
-	attrs = append(attrs, metadataAttrs(ctx)...)
+	attrs = append(attrs, r.metadata(ctx)...)
 	rec.AddAttributes(attrs...)
 	r.emitLog(ctx, rec)
 }

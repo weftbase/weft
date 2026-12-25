@@ -131,9 +131,14 @@ func View(msgs []core.Message) ([]core.Message, []string) {
 		for _, p := range m.Content {
 			switch p := p.(type) {
 			case core.ToolResultPart:
-				if len([]rune(p.Content)) > ToolResultCap {
-					r := []rune(p.Content)
-					p.Content = string(r[:ToolResultCap]) + "…[truncated]"
+				n := 0
+				for at := range p.Content {
+					if n == ToolResultCap {
+						// Through runes: a byte that is no UTF-8 reads as U+FFFD.
+						p.Content = string([]rune(p.Content[:at])) + "…[truncated]"
+						break
+					}
+					n++
 				}
 				vm.Content = append(vm.Content, p)
 			case core.ReasoningPart:

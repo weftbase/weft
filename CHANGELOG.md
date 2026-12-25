@@ -8,6 +8,100 @@ is pre-1.0. A release is one tag for the framework, `vX.Y.Z`, plus
 This repository starts at 0.29.0. The code before it, its releases and
 their entries are not here.
 
+## 0.29.1 — 2026-12-25
+
+Bug fixes, and less memory and time for long sessions, many waiting messages
+and exports. Nothing to change in your code: no public name and no default
+changed. The stored format is the same, sessions need no migration, and
+Workers of 0.29.0 and 0.29.1 can run side by side.
+
+### Fixed
+
+**Stop and approvals**
+
+- **No held back call starts once a stop is stored.** After `Turn.Cancel`,
+  `BusyInterrupt` or `BusyRollback`, calls held back by `Sequential`,
+  `Parallelism` or `MaxSubagents` still started one after another. They now
+  end `canceled`. Calls that already run finish as before, and calls that
+  start together still all start. Price: one more read of the inbox before
+  each held back start and before a subagent starts; if that read fails, the
+  call starts as in 0.29.0.
+- An edit of an approval that makes the tool's own decoder panic no longer
+  stops the session at every wake. It is refused like any edit the tool does
+  not take, and the approval stays open.
+- With `weft.Content(false)`, the log line of a refused edit has the error's
+  length and code instead of its text, which could quote a value.
+- An open run that gets its first prompt under `weft.Instructions` no longer
+  fails, with its approved call not made, when the prompt declares a value the
+  run's own message had set with another type. An earlier value of the right
+  type is used, else the default.
+- `Submit` with `WaitApplied` of a signed decision another sender submitted
+  too returns how the first one fared, not always nil.
+- An approval or a call folded into a step of an ended turn, which only an
+  imported session can hold, no longer shows in the cached session when its
+  append was refused.
+
+**Workers**
+
+- **A wake over many waiting inbox rows costs in line with their number.**
+  Before, each row it took made it read and decode all the others again: 1,024
+  waiting steers and `BusySteer` messages took about two minutes of CPU, now
+  about 0.1 s. Records and their order are unchanged.
+- A wake whose `WakeBudget` was used up by a slow claim no longer returns
+  `ErrWakeBudgetTooSmall`, which told a queue host to give up a healthy
+  session. It returns `again` and logs one warning, and `Run` rests the session
+  for a second. The error now means that a step needs the whole budget or more,
+  and it names the step also when that is a tool's `Reconcile`. A wake that
+  only waits until a `Reconcile` may be asked again no longer returns it
+  either.
+- A session whose stored count of unread messages is too high no longer keeps
+  a Worker busy for ever. Each wake does its work and ends with `ErrDamaged`.
+
+**Stores**
+
+- `journaltest`: `Suite` and `Kill` accept a store whose `InboxRow.Seq` has
+  gaps. `Kill` refuses wrong seqs, and fails instead of hanging when it cannot
+  read.
+
+**Models and JSON**
+
+- openai, anthropic, google: a stream cut by a proxy's HTML error page in the
+  middle of an event, before a finish reason has arrived, now counts as a cut
+  stream, so `mw.Retry` asks again if nothing was yielded yet. When it is
+  unclear that a page cut the event, it does not.
+- anthropic: extra top-level schema keywords of a tool are sent in a fixed
+  order. The order changed from request to request, which could miss the
+  provider's prompt cache.
+- The zero values of `SessionInfo`, `ChildInfo`, `ToolApproval` and
+  `UnknownCall`, which a failed read returns, encode to JSON. The empty key is
+  left out.
+
+### Performance
+
+No record is written differently for it: the same steps store the same bytes.
+
+- Turns in long sessions copy only the open turn, and build only the part of
+  the conversation the model is shown.
+- Opening, forking, exporting and importing a long session, and sessions with
+  many compactions, trims or approvals, take much less memory and time.
+- A run converts its tools once. Records, tool arguments and telemetry are
+  built with fewer copies.
+- `sqlitestore` lists a session's children by an index it already had.
+
+### Documented
+
+- What `Worker.Wake` returns when its lease ran out, and what `Import` does
+  not find in an export.
+- A tool handler that ignores a shutdown for longer than the lease TTL can run
+  beside the next attempt of its call (limits L3, L5).
+- SQLite: while another connection reads the file (a backup, a viewer),
+  `Delete`, `Erase` and `Checkpoint` hold up every session of the process for
+  up to 30 s. Give the call a short deadline and repeat it.
+- A session reads a `ToolSource` once per wake, not once per step (limits
+  L26).
+- An answer to an approval is applied before waiting messages: a waiting "make
+  it 40" does not stop an approval of 50 (limits L12e).
+
 ## 0.29.0 — 2026-12-24
 
 Prompt files, evals, bug fixes, and signed approvals that hold what the approver saw (Sessions,

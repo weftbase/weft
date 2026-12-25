@@ -179,6 +179,7 @@ type model struct {
 	// BaseURL alone — the SDK picks Gemini or Vertex AI from the
 	// environment, so a default would guess.
 	server string
+	tools  adapterkit.ToolCache[*genai.Tool]
 }
 
 // initClient builds the SDK client on the first Stream call.

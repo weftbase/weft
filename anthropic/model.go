@@ -154,7 +154,7 @@ const (
 
 // Model returns a core.Model backed by the Anthropic Messages API. A
 // Model is immutable and safe for concurrent runs; tool definitions
-// are converted per request (ADR 0013).
+// are converted once for the requests that carry them (ADR 0013).
 func Model(name string, opts ...Option) core.Model {
 	var cfg config
 	for _, o := range opts {
@@ -206,6 +206,7 @@ type model struct {
 	promptCache bool
 	idle        time.Duration
 	thinking    thinkingMemory // what refused thinking has taught (open)
+	tools       adapterkit.ToolCache[anthropic.ToolParam]
 }
 
 // requestOptions builds the per-request options: the wire capture (raw

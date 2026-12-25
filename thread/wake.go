@@ -176,8 +176,11 @@ func readTools(a *core.Agent, cfg *config, child bool) (set seam.ToolSet, subage
 
 // logRefusedEdits makes each tool's input check log what it refused: an
 // edit kept as evidence records no cause, so the one Warn line through
-// the agent's logger names the session, the tool and why.
+// the agent's logger names the session, the tool and why. The cause can
+// quote the arguments: under the agent's Content(false) the line has its
+// length and its code in its place, as mw.Audit's has.
 func (c *wakeCore) logRefusedEdits(tools []engine.Tool) {
+	capture, set := seam.ContentCapture(c.agent)
 	for i, t := range tools {
 		if t.Check == nil {
 			continue
@@ -185,10 +188,19 @@ func (c *wakeCore) logRefusedEdits(tools []engine.Tool) {
 		check, name := t.Check, t.Name
 		tools[i].Check = func(args json.RawMessage) error {
 			err := check(args)
-			if err != nil {
-				c.agent.Logger().Warn("thread: an edit was kept as evidence: the tool does not take its arguments",
-					"session", c.key().String(), "tool", name, "err", err)
+			if err == nil {
+				return nil
 			}
+			attrs := []any{"session", c.key().String(), "tool", name}
+			if set && !capture {
+				attrs = append(attrs, "err_bytes", len(err.Error()))
+				if te, ok := errors.AsType[*core.ToolError](err); ok && te.Code != "" {
+					attrs = append(attrs, "code", te.Code)
+				}
+			} else {
+				attrs = append(attrs, "err", err)
+			}
+			c.agent.Logger().Warn("thread: an edit was kept as evidence: the tool does not take its arguments", attrs...)
 			return err
 		}
 	}

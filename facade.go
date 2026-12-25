@@ -432,7 +432,10 @@ func New(m Model, opts ...Option) *Agent { return core.New(m, opts...) }
 // snapshot, so what the model was shown is exactly what runs. The seam
 // is for registries that change while the agent runs (plugins
 // installed mid-run, MCP servers polled per step); a tool registered
-// mid-step becomes callable on the next step's fetch. The Agent stays
+// mid-step becomes callable on the next step's fetch. A session
+// (weft/thread) fetches it once per wake instead, for every step of that
+// wake: a tool that appears or goes counts from the session's next wake
+// on. The Agent stays
 // immutable: the source is a value; synchronization and freshness of
 // the list belong to the source's owner. A snapshot with a duplicate
 // name fails the run with ErrDuplicateTool and one with a nil entry

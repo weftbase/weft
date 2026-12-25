@@ -102,7 +102,9 @@ fixture-only idle case.
   assembled call still arrives whole; adapters whose calls arrive whole
   (Google) simply yield none.
 - **Read-only `ModelRequest`**; convert into fresh SDK values.
-- **Tool defs are converted per request** (since 2026-09-18). The
+- **Tool defs are converted per request** (since 2026-09-18; the
+  conversions of the last request are used again since 2026-12-24, see
+  the amendment). The
   pointer-keyed cache this rule used to bless never evicted, and a
   `ToolSource` that rebuilds its `[]*ToolDef` per fetch — a registry
   snapshotting an MCP server per step, the documented use — inserted
@@ -676,3 +678,36 @@ word, `skip_thought_signature_validator`, on that first call. The
 `-latest` aliases without a version (`gemini-flash-latest`) count as
 Gemini 3: Google moves them to its newest release. Another
 vendor's signature is still never sent.
+
+## Amendment (2026-12-24 — 0.29.1: the last request's tools are kept)
+
+Measured again with a run's requests instead of one tool: 20 tools cost
+about 190 KiB and 3,900 allocations in every request, most of what a
+short conversation's request costs, for the same tools at every step. A
+Model now keeps the converted tools of its last request
+(`adapterkit.ToolCache`), found by name, description, the schema's JSON
+and its fields, which a caller may have changed since it was parsed. A
+schema nested over 100 deep, as one that contains itself is, or over 1 MiB
+is converted for every request. Both reasons the first cache was removed for hold no more: it is
+bounded, since a tool the next request does not carry is dropped, and it
+is not keyed by a pointer, so a `ToolSource` that rebuilds its tools finds
+them, and a tool changed in place converts again. The bytes on the wire
+are the same (`TestRequestBytes`).
+
+The anthropic adapter also fixes the order of a foreign schema's top-level
+keywords the SDK has no field for (`$schema`, `$defs`,
+`additionalProperties`): the SDK writes them in a map's order, so a tool
+with two of them, as most MCP servers send, gave other bytes on every
+request and ended Claude's prompt caching. They now follow the SDK's own
+fields, sorted: one of the orders 0.29.0 could send.
+
+A page (a proxy's 502, say) in the middle of an event makes the stream a
+cut one, asked again, when the page is seen in the data of the event that
+failed: an unfinished JSON object that goes on with `<html` or
+`<!doctype html`. In doubt it is not cut, since a request sent again is
+paid again: data that ends with a brace, a page's words at the start of a
+string value, plain text, an event over 1 MiB. Behind a finish reason, in
+an earlier event or in a whole one the page follows at once, this rule does
+not count: all is as in 0.29.0, where google asks again for some answers
+that had finished; taking those as they are is for a later version. An
+event that merely breaks off is treated as before.

@@ -116,7 +116,7 @@ line "Never refund more than the order cost":
 
 ```
 refund: 21 cases x 3 = 63 trials
-agent: support, weft v0.29.0
+agent: support, weft v0.29.1
 prompt: researcher p1:3c2a60…, support p1:e5209a…
 model: scripted
 no tool ran for real; the model, approval rules, tool sources and hooks did

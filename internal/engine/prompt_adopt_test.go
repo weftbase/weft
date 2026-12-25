@@ -46,7 +46,9 @@ func (e *promptEnv) approve() {
 	s := e.foldOf(e.k)
 	for _, id := range s.Pending() {
 		if ts := s.Steps[id]; ts.Open() {
-			e.decideUnsigned(ts.Wait)
+			if _, err := (Inbox{Store: e.store}).Decide(ctx, e.k, user, "ok "+id, DecisionFor(ts.Wait, OutcomeApprove), SigningKey{}); err != nil {
+				e.t.Fatal(err)
+			}
 			return
 		}
 	}
@@ -631,6 +633,68 @@ func TestPromptAdoptNotForAnEndedRun(t *testing.T) {
 			}
 			if found == 0 {
 				t.Fatal("no kill left only the end to write")
+			}
+		})
+	}
+}
+
+// A value of another type counts the same in the message of the open run
+// that gets the prompt and in the message of a run that ended before it:
+// the value set earlier is used, else the default.
+func TestPromptAdoptValueOfAnotherType(t *testing.T) {
+	first := Values{"customer": raw(`"Acme"`), "tone": raw(`3`)}
+	second := Values{"customer": raw(`5`)}
+	const text = "v1 helps Acme, vip false, friendly."
+	for _, b := range backends {
+		t.Run(b+"/both runs ended", func(t *testing.T) {
+			e := plainEnv(t, b)
+			for i, v := range []Values{first, second} {
+				e.run(fmt.Sprint("m", i), fmt.Sprint("refund order ", i), v)
+				e.approve()
+				e.wake()
+			}
+			e.prompt = supportV1()
+			e.run("m2", "refund order 7", nil)
+			if s := e.fold(); s.Turn().System != text {
+				t.Fatalf("the text %q, end %s; want %q", s.Turn().System, s.Turn().EndPayload, text)
+			}
+		})
+		t.Run(b+"/the second waits", func(t *testing.T) {
+			e := plainEnv(t, b)
+			e.run("m0", "refund order 5", first)
+			e.approve()
+			e.wake()
+			e.run("m1", "refund order 6", second)
+			e.prompt = supportV1()
+			e.approve()
+			e.wake()
+			e.wantText(text)
+		})
+	}
+}
+
+// The values of an open run's own message that take the set over its cap
+// fail the run under its first prompt: no older value stands in for them,
+// and the approved call is not made.
+func TestPromptAdoptOwnValuesOverTheCap(t *testing.T) {
+	half := big(MaxValuesBytes/2 + 100)
+	for _, b := range backends {
+		t.Run(b, func(t *testing.T) {
+			e := plainEnv(t, b)
+			e.run("m0", "refund order 5", Values{"customer": raw(`"Acme"`), "a": half})
+			e.approve()
+			e.wake()
+			e.run("m1", "refund order 6", Values{"customer": raw(`"Zeta"`), "b": half})
+			asks, ran := len(e.asks), e.ran()
+			e.prompt = supportV1()
+			e.approve()
+			e.wake()
+			s := e.wantClosed()
+			if want := fmt.Sprintf("would be over %d bytes", MaxValuesBytes); !strings.Contains(string(s.Turn().EndPayload), want) {
+				t.Errorf("the run ended with %s, want %q in it", s.Turn().EndPayload, want)
+			}
+			if len(e.asks) != asks || e.ran() != ran {
+				t.Errorf("%d model calls and %d tool calls after the approval, want none", len(e.asks)-asks, e.ran()-ran)
 			}
 		})
 	}

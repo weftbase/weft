@@ -321,3 +321,64 @@ func (p FilePart) MarshalJSON() ([]byte, error) {
 		filePartWire
 	}{partFile, filePartWire(p)})
 }
+
+// messageWire is a Message with its parts as partWire gives them.
+type messageWire struct {
+	Role    Role  `json:"role"`
+	Content []any `json:"content"`
+}
+
+// messagesWire is msgs in a form that encodes to the same JSON in one pass,
+// without a MarshalJSON per part (see eventWire).
+func messagesWire(msgs []Message) []messageWire {
+	if msgs == nil {
+		return nil
+	}
+	out := make([]messageWire, len(msgs))
+	for i, m := range msgs {
+		out[i].Role = m.Role
+		if m.Content == nil {
+			continue
+		}
+		out[i].Content = make([]any, len(m.Content))
+		for j, p := range m.Content {
+			out[i].Content[j] = partWire(p)
+		}
+	}
+	return out
+}
+
+// partWire is what p's MarshalJSON encodes; p itself for a part it has no
+// case for.
+func partWire(p Part) any {
+	switch p := p.(type) {
+	case TextPart:
+		return struct {
+			Type string `json:"type"`
+			textPartWire
+		}{partText, textPartWire(p)}
+	case ToolCallPart:
+		p.Args = encodableArgs(p.Args)
+		return struct {
+			Type string `json:"type"`
+			toolCallPartWire
+		}{partToolCall, toolCallPartWire(p)}
+	case ToolResultPart:
+		return struct {
+			Type string `json:"type"`
+			toolResultPartWire
+		}{partToolResult, toolResultPartWire(p)}
+	case ReasoningPart:
+		return struct {
+			Type string `json:"type"`
+			reasoningPartWire
+		}{partReasoning, reasoningPartWire(p)}
+	case FilePart:
+		return struct {
+			Type string `json:"type"`
+			filePartWire
+		}{partFile, filePartWire(p)}
+	default:
+		return p
+	}
+}

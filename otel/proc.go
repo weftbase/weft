@@ -57,10 +57,11 @@ func contentEvent(eventName string) bool {
 //     everything else true. The core's Enabled questions are therefore
 //     true exactly when some destination wants content, and a
 //     content-off-only pipeline captures nothing (S2.4).
-//   - OnEmit clones the record first: the SDK hands every processor
-//     the same *Record, so in-place edits would leak between
+//   - OnEmit clones a record before it changes one: the SDK hands every
+//     processor the same *Record, so in-place edits would leak between
 //     destinations. The clone is what this chain's inner processor
-//     (simple or batch) exports.
+//     (simple or batch) exports. A delta with nothing to change goes to
+//     the batch processor itself, which clones what it queues.
 //
 // Content-off chains decode the body with core.UnmarshalEvent, apply
 // core.StripContent, re-encode and set weft.content=stripped, and drop
@@ -130,22 +131,23 @@ func (p *destProc) OnEmit(ctx context.Context, r *sdklog.Record) error {
 		// never crowds weft's own records out of a full queue.
 		return p.enqueue(ctx, tierDelta, &clone)
 	}
+	kind := recordKind(r)
+	if p.filters(kind) {
+		p.drops.filtered(1)
+		return nil
+	}
+	if kind == "delta" && p.adm != nil && p.passes(r.Body()) {
+		// Nothing to change, and the SDK's batch processor clones what it
+		// queues: the most frequent record is not copied twice.
+		return p.enqueue(ctx, tierDelta, r)
+	}
 	clone := r.Clone()
-	kind := recordKind(&clone)
 	switch kind {
 	case "messages":
-		if !p.content {
-			p.drops.filtered(1)
-			return nil // pure content; a content-off destination gets none
-		}
 		if !p.redactMessages(&clone) {
 			return nil // redaction failed: the batch is dropped, never sent unredacted
 		}
 	case "delta":
-		if p.noDeltas {
-			p.drops.filtered(1)
-			return nil
-		}
 		if p.content {
 			p.shapeEvent(&clone)
 		} else {
@@ -158,10 +160,6 @@ func (p *destProc) OnEmit(ctx context.Context, r *sdklog.Record) error {
 			p.stripEvent(&clone)
 		}
 	case "prompt", "tools":
-		if !p.content {
-			p.drops.filtered(1)
-			return nil // pure content, like a messages record
-		}
 		if !p.shapeContentRecord(&clone, kind) {
 			return nil // never sent unredacted
 		}
@@ -188,10 +186,6 @@ func (p *destProc) OnEmit(ctx context.Context, r *sdklog.Record) error {
 			return nil // never sent with content it could not strip
 		}
 	case "raw":
-		if !p.raw {
-			p.drops.filtered(1)
-			return nil // never a third party's, nor a content-off chain's
-		}
 		if !p.redactRaw(&clone) {
 			return nil // never sent unredacted
 		}
@@ -215,6 +209,34 @@ func (p *destProc) OnEmit(ctx context.Context, r *sdklog.Record) error {
 		}
 	}
 	return p.enqueue(ctx, t, &clone)
+}
+
+// filters reports whether the destination takes no records of this kind:
+// the pure content kinds without content, deltas under NoDeltas, and raw
+// records unless it is a first party's that asked (never a third party's,
+// nor a content-off chain's).
+func (p *destProc) filters(kind string) bool {
+	switch kind {
+	case "messages", "prompt", "tools":
+		return !p.content
+	case "delta":
+		return p.noDeltas
+	case "raw":
+		return !p.raw
+	}
+	return false
+}
+
+// passes reports whether an event's body goes on as it is: there is nothing
+// to redact, and no field can pass the cap when the whole encoded body does
+// not (JSON encoding never shrinks a string).
+func (p *destProc) passes(body attribute.Value) bool {
+	maxBytes := p.contentC.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = 32 << 10
+	}
+	return p.content && p.contentC.Redact == nil && maxBytes > 0 &&
+		body.Type() == attribute.STRING && len(body.AsString()) <= maxBytes
 }
 
 // enqueue hands a shaped record to the chain's processor, through the
@@ -476,11 +498,8 @@ func (p *destProc) shapeEvent(clone *sdklog.Record) {
 		cfg.MaxBytes = 32 << 10
 	}
 	raw := body.AsString()
-	if cfg.Redact == nil && cfg.MaxBytes > 0 && len(raw) <= cfg.MaxBytes {
-		// Nothing to redact, and no field can pass the cap when the
-		// whole encoded body does not (JSON encoding never shrinks a
-		// string): the common delta goes through undecoded.
-		return
+	if p.passes(body) {
+		return // undecoded
 	}
 	ev, err := core.UnmarshalEvent([]byte(raw))
 	if err != nil {
@@ -715,7 +734,7 @@ func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
 // setAttr replaces (or adds) one attribute on the clone.
 func setAttr(r *sdklog.Record, key string, value attribute.Value) {
-	var kept []attribute.KeyValue
+	kept := make([]attribute.KeyValue, 0, r.AttributesLen()+1)
 	r.WalkAttributes(func(kv attribute.KeyValue) bool {
 		if string(kv.Key) != key {
 			kept = append(kept, kv)

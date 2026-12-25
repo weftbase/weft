@@ -193,6 +193,41 @@ func TestReconcileNotFoundBeforeLanding(t *testing.T) {
 	e.wellFormed()
 }
 
+// Under push, a wake that asked and waits for the landing moment wrote
+// nothing, and it is no error: nothing was too big for the budget. Its
+// wake is that moment, so it does not report again. A Reconcile that did
+// not fit the time a slow store left is asked by the next invocation.
+func TestReconcileUnderPushIsNoBudgetError(t *testing.T) {
+	e := newEnv(t)
+	killAtFirstDispatch(t, e)
+	var asks, runs []ToolCall
+	w := notFoundWorker(e, &asks, &runs, nil)
+	for i := range w.Tools {
+		w.Tools[i].Timeout = 6 * time.Second
+	}
+	w.Budget, w.ModelTimeout = 10*time.Second, 6*time.Second
+	local := NewManualClock(et0)
+	w.Clock = local
+	w.Store = slowInboxStore{Store: e.store, local: local, d: 5 * time.Second}
+	rep, err := w.WakeReport(ctx, e.k)
+	if err != nil || !rep.Again || rep.Late == "" || rep.Wrote || len(asks) != 0 {
+		t.Fatalf("the slow wake = %+v, %v (%d asks), want again with nothing asked", rep, err, len(asks))
+	}
+	w.Store = e.store
+	if rep, err = w.WakeReport(ctx, e.k); err != nil || !rep.Wrote || len(asks) != 1 {
+		t.Fatalf("the wake that runs the other calls = %+v, %v (%d asks)", rep, err, len(asks))
+	}
+	rep, err = w.WakeReport(ctx, e.k)
+	if err != nil || rep.Again || rep.Late != "" || rep.Wrote || rep.Ahead <= 0 || len(asks) != 2 {
+		t.Fatalf("the wake before the landing moment = %+v, %v (%d asks), want a release until then", rep, err, len(asks))
+	}
+	// Under a budget it needs whole, the error names it.
+	w.Budget, w.Clock = 6*time.Second, tickClock{NewManualClock(et0)}
+	if err := w.Wake(ctx, e.k); !errors.Is(err, ErrPushConfig) || !strings.Contains(err.Error(), "no step fits the budget: a tool's Reconcile needs 6s") {
+		t.Fatalf("Wake() = %v, want ErrPushConfig naming the Reconcile", err)
+	}
+}
+
 // "not found" once the old attempt can no longer land runs the call
 // again at once: attempt 2, the same key, counted against the automatic
 // retry cap.

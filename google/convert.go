@@ -101,13 +101,7 @@ func (m *model) contents(req core.ModelRequest) ([]*genai.Content, *genai.Genera
 	case req.Thinking.Level != core.ThinkUnset:
 		cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: geminiLevel(req.Thinking.Level), IncludeThoughts: true}
 	}
-	// Converted per request: conversion is microseconds against the
-	// network round trip, and the pointer-keyed cache this replaced
-	// never evicted — an unbounded leak under a per-step ToolSource
-	// (ADR 0013, 2026-09-18).
-	for _, t := range req.Tools {
-		cfg.Tools = append(cfg.Tools, convertTool(t))
-	}
+	cfg.Tools = m.tools.Convert(req.Tools, convertTool)
 	// Tool-choice forcing: ANY is the forcing mode, with
 	// allowedFunctionNames narrowing it to the named tool; NONE forbids
 	// calls while the declarations stay advertised. This is a different
@@ -376,7 +370,8 @@ func decodeSignature(s string) []byte {
 	return []byte(s)
 }
 
-// convertTool converts a ToolDef to the SDK's tool declaration.
+// convertTool converts a ToolDef to the SDK's tool declaration. Requests
+// share what it returns (adapterkit.ToolCache).
 func convertTool(t *core.ToolDef) *genai.Tool {
 	return &genai.Tool{
 		FunctionDeclarations: []*genai.FunctionDeclaration{{

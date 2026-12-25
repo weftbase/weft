@@ -175,8 +175,10 @@ const (
 	qDeleteInbox    = `DELETE FROM inbox WHERE ns = ? AND id = ?`
 	qDeleteSessions = `DELETE FROM sessions WHERE ns = ? AND id = ?`
 	qList           = `SELECT id, header FROM sessions WHERE ns = ? AND id > ? ORDER BY id LIMIT ?`
-	qListParent     = `SELECT id, header FROM sessions WHERE ns = ? AND parent = ? AND id > ? ORDER BY id LIMIT ?`
-	qDue            = `SELECT ns, id FROM sessions WHERE wake_at IS NOT NULL AND wake_at <= ?
+	// parent != '' says nothing new (List asks for a set parent only), but
+	// SQLite takes the partial index sessions_parent for no query without it.
+	qListParent = `SELECT id, header FROM sessions WHERE ns = ? AND parent = ? AND parent != '' AND id > ? ORDER BY id LIMIT ?`
+	qDue        = `SELECT ns, id FROM sessions WHERE wake_at IS NOT NULL AND wake_at <= ?
 		AND (holder = '' OR lease_until <= ?)`
 )
 
@@ -648,7 +650,8 @@ func (s *Store) Read(ctx context.Context, k journal.SessionKey, after uint64, li
 	}
 	var out []journal.StoredRecord
 	err := s.view(ctx, func(tx *sql.Tx) error {
-		if _, _, err := readSession(ctx, tx.StmtContext(ctx, s.q.session), k); err != nil {
+		ss, _, err := readSession(ctx, tx.StmtContext(ctx, s.q.session), k)
+		if err != nil {
 			return err
 		}
 		// An after with the high bit set is not an SQLite integer. A
@@ -673,6 +676,14 @@ func (s *Store) Read(ctx context.Context, k journal.SessionKey, after uint64, li
 				return fmt.Errorf("sqlitestore: read: seq %d: %w", after+uint64(len(out))+1, err)
 			}
 			rec.Payload = p
+			if out == nil {
+				// The page the session row promises: a hint, never a bound.
+				n := min(max(ss.headSeq, after)-after, journal.MaxSegmentRecords)
+				if limit > 0 {
+					n = min(n, uint64(limit))
+				}
+				out = make([]journal.StoredRecord, 0, n)
+			}
 			out = append(out, journal.StoredRecord{Record: rec, Envelope: env})
 		}
 		return dbErr("read", rows.Err())
@@ -844,7 +855,7 @@ func (s *Store) Append(ctx context.Context, k journal.SessionKey, c journal.Appe
 		if err := journal.CheckConsume(b.Consume, func(uint64) bool { return true }); err != nil {
 			return err
 		}
-		held, err := s.held(ctx, tx, k)
+		held, err := s.held(ctx, tx, k, ss.inboxOpen)
 		if err != nil {
 			return err
 		}
@@ -876,7 +887,7 @@ func (s *Store) Append(ctx context.Context, k journal.SessionKey, c journal.Appe
 					int64(len(b.Consume))-n, len(b.Consume))
 			}
 			open -= uint64(n)
-			if held, err = s.held(ctx, tx, k); err != nil {
+			if held, err = s.held(ctx, tx, k, open); err != nil {
 				return err
 			}
 		}
@@ -956,7 +967,7 @@ func (s *Store) Offer(ctx context.Context, k journal.SessionKey, m journal.Inbox
 		if err := journal.CapConsumedOffers.Check(int64(ss.inboxSeq) + 1); err != nil {
 			return err
 		}
-		held, err := s.held(ctx, tx, k)
+		held, err := s.held(ctx, tx, k, ss.inboxOpen)
 		if err != nil {
 			return err
 		}
@@ -979,8 +990,12 @@ func (s *Store) Offer(ctx context.Context, k journal.SessionKey, m journal.Inbox
 }
 
 // held is the room session k's unconsumed rows hold: journal.OfferRoom
-// summed over their kinds (journal.CheckOfferRoom).
-func (s *Store) held(ctx context.Context, tx *sql.Tx, k journal.SessionKey) (int64, error) {
+// summed over their kinds (journal.CheckOfferRoom). open is their count,
+// as the session row keeps it: with none, nothing is asked.
+func (s *Store) held(ctx context.Context, tx *sql.Tx, k journal.SessionKey, open uint64) (int64, error) {
+	if open == 0 {
+		return 0, nil
+	}
 	rows, err := tx.StmtContext(ctx, s.q.openKinds).QueryContext(ctx, k.Namespace, k.ID)
 	if err != nil {
 		return 0, dbErr("open rows", err)

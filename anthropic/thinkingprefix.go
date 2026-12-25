@@ -15,6 +15,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
 	"github.com/weftbase/weft/core"
+	"github.com/weftbase/weft/internal/adapterkit"
 )
 
 // Newer Claude models tie a thinking block to everything before it: the
@@ -124,11 +125,11 @@ func (m *model) warn(ctx context.Context) {
 // API drop only the blocks it cannot use, and, where that setting cannot
 // be sent, without any thinking. What the refusals teach is kept
 // (thinkingMemory), so a conversation is refused once, not on each call.
-func (m *model) open(ctx context.Context, req core.ModelRequest, params anthropic.MessageNewParams) *ssestream.Stream[anthropic.MessageStreamEventUnion] {
+func (m *model) open(ctx context.Context, req core.ModelRequest, params anthropic.MessageNewParams, tail *adapterkit.StreamTail) *ssestream.Stream[anthropic.MessageStreamEventUnion] {
 	send := func(p anthropic.MessageNewParams, drop bool) *ssestream.Stream[anthropic.MessageStreamEventUnion] {
-		var more []option.RequestOption
+		more := []option.RequestOption{watch(tail)}
 		if drop {
-			more = dropThinking
+			more = append(more, dropThinking...)
 		}
 		return m.client.Messages.NewStreaming(ctx, p, m.requestOptions(more...)...)
 	}

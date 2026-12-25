@@ -640,25 +640,56 @@ func TestStuckLoggerProviderKeepsOneEmitter(t *testing.T) {
 		t.Fatal(err)
 	}
 	leaf := mustLeaf(t, s)
-	emitters := func() int {
+	// The emitters are told apart by goroutine: one of the first turn may
+	// still be returning, its records all emitted, and is not counted.
+	emitters := func() map[string]bool {
 		b := make([]byte, 1<<20)
-		return strings.Count(string(b[:runtime.Stack(b, true)]), "engine.(*Observer).drain(")
+		n := runtime.Stack(b, true)
+		for n == len(b) {
+			b = make([]byte, 2*len(b))
+			n = runtime.Stack(b, true)
+		}
+		ids := map[string]bool{}
+		for _, g := range strings.Split(string(b[:n]), "\n\n") {
+			if strings.Contains(g, "engine.(*Observer).drain(") {
+				id, _, _ := strings.Cut(g, " [")
+				ids[id] = true
+			}
+		}
+		return ids
 	}
 	before := emitters()
+	started := func() int {
+		n := 0
+		for id := range emitters() {
+			if !before[id] {
+				n++
+			}
+		}
+		return n
+	}
 	for i := range 4 {
-		if err := s.Label(ctx, leaf, "l"+strconv.Itoa(i)); err != nil {
+		name := "l" + strconv.Itoa(i)
+		if err := s.Label(ctx, leaf, name); err != nil {
 			t.Fatal(err)
 		}
-		wctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		_, _ = w.Wake(wctx, s.Key())
-		cancel()
+		// A wake that ran out of time before it wrote the label has no
+		// record to wait for: the label is the next one's.
+		for try := 0; mustLabels(t, s)[leaf] != name; try++ {
+			if try > 100 {
+				t.Fatalf("label %s was never written", name)
+			}
+			wctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			_, _ = w.Wake(wctx, s.Key())
+			cancel()
+		}
 	}
-	if n := emitters() - before; n != 1 {
+	if n := started(); n != 1 {
 		t.Errorf("%d emitters after 4 wakes, want 1", n)
 	}
 	close(lp.release)
-	for i := 0; emitters() > before; i++ {
-		if i > 1000 {
+	for i := 0; started() > 0; i++ {
+		if i > 10000 {
 			t.Fatal("the emitter never ended")
 		}
 		time.Sleep(time.Millisecond)

@@ -490,8 +490,12 @@ func (t *Turn) FollowUp(ctx context.Context, opts ...CommandOption) (*Turn, erro
 // Cancel ends the turn (a durable cancel): a model call in flight is
 // stopped (its answer is not recorded); tool calls in flight finish and
 // are recorded (bound a handler that may hang with weft.Timeout); open
-// approval requests and calls not started end canceled, and the turn
-// ends TurnCanceled; a turn not started yet ends TurnDropped
+// approval requests and calls not started, those held back by
+// Parallelism, Sequential or MaxSubagents included, end canceled, and the
+// turn ends TurnCanceled (calls that start together start after one read
+// of the inbox, made before their approval rules are asked: a cancel
+// stored after it stops none of them); a
+// turn not started yet ends TurnDropped
 // when it would start, before any model call. Without IdempotencyKey its
 // row's key derives from the turn ("cancel:" and the turn id), so a
 // retry, from any process under the same Actor, is the same row:

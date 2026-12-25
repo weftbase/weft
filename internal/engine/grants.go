@@ -349,6 +349,7 @@ func (s *State) decidedBy(r journal.StoredRecord) {
 		return
 	}
 	s.took(r.Seq, h.InputID)
+	ts = s.ownStep(r.Step) // before its Wait is kept: alwaysRefused writes to it
 	d := decided{rec: r, wait: ts.Wait}
 	ts.decided = append(ts.decided, d)
 	if h.Always && h.Outcome == OutcomeApprove {

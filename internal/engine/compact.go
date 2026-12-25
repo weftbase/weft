@@ -440,7 +440,7 @@ func (s *State) boundary(leaf string, raw []item) boundary {
 	if len(s.compacts) == 0 {
 		return b
 	}
-	for id := leaf; id != ""; id = s.nodes[id].parent {
+	for id := leaf; id != ""; id = s.node(id).parent {
 		c, ok := s.compacts[id]
 		if !ok {
 			continue
@@ -455,6 +455,27 @@ func (s *State) boundary(leaf string, raw []item) boundary {
 		}
 	}
 	return b
+}
+
+// kept is the transcript at leaf as far as modelContext shows it, and the
+// boundary in it: when the compaction in force pins nothing, only the end
+// of the transcript, from its first kept record or a little before it.
+func (s *State) kept(leaf string) ([]item, boundary) {
+	for id := leaf; id != "" && len(s.compacts) > 0; id = s.node(id).parent {
+		c, ok := s.compacts[id]
+		if !ok || c.c.trim() {
+			continue
+		}
+		if first, ok := s.nodes[c.c.FirstKept]; ok && len(c.c.Pinned) == 0 {
+			raw := s.tail(leaf, first.seq)
+			if b := s.boundary(leaf, raw); b.gov == c {
+				return raw, b
+			}
+		}
+		break // not in force, or it shows pinned records from before
+	}
+	raw := s.items(leaf)
+	return raw, s.boundary(leaf, raw)
 }
 
 // modelContext is what the model is shown at leaf (Transcript): the
@@ -472,8 +493,7 @@ func (s *State) boundary(leaf string, raw []item) boundary {
 // keeps the reasoning a provider with thinking requires beside its tool
 // call.
 func (s *State) modelContext(leaf string) []item {
-	raw := s.items(leaf)
-	b := s.boundary(leaf, raw)
+	raw, b := s.kept(leaf)
 	mute := func(it item) bool { return silent(it.msg) }
 	if b.gov == nil && len(b.trims) == 0 {
 		return slices.DeleteFunc(raw, mute)
@@ -494,7 +514,7 @@ func (s *State) modelContext(leaf string) []item {
 	}
 	open := uint64(math.MaxUint64) // the open turn's first seq
 	if t := s.open(); t != nil {
-		open = s.nodes[t.Start].seq
+		open = s.node(t.Start).seq
 	}
 	fix := func(it item) item {
 		if it.seq < strip {
@@ -508,6 +528,8 @@ func (s *State) modelContext(leaf string) []item {
 	var out []item
 	if b.gov != nil {
 		out = append(out, item{shown: shown{seq: b.gov.seq, msg: compaction.SummaryMessage(b.gov.c.Summary)}})
+	}
+	if b.gov != nil && len(b.gov.c.Pinned) > 0 {
 		pinned := make(map[string]bool, len(b.gov.c.Pinned))
 		for _, id := range b.gov.c.Pinned {
 			pinned[s.owner(id)] = true
@@ -572,7 +594,7 @@ func (s *State) compaction(r journal.Record) error {
 // kept record whose message the transcript shows; pinned records carry
 // a message.
 func (s *State) compactionOK(c Compaction, leaf string) error {
-	raw := s.items(leaf)
+	on := pathWalk{s: s, next: leaf}
 	switch {
 	case c.Reason == "":
 		return errors.New("compaction with no reason")
@@ -580,8 +602,9 @@ func (s *State) compactionOK(c Compaction, leaf string) error {
 		if c.Summary != "" || len(c.Stubs) == 0 {
 			return errors.New("a trim carries stubs and no summary")
 		}
-		for _, st := range c.Stubs {
-			if st.CallID == "" || indexOf(raw, st.Record) < 0 {
+		for i, st := range c.Stubs {
+			shown := i > 0 && c.Stubs[i-1].Record == st.Record || on.shows(st.Record) // the calls of one step follow each other
+			if st.CallID == "" || !shown {
 				return fmt.Errorf("trim stub of %q call %q, no message on the path", st.Record, st.CallID)
 			}
 		}
@@ -589,7 +612,7 @@ func (s *State) compactionOK(c Compaction, leaf string) error {
 		if c.Summary == "" || len(c.Stubs) > 0 {
 			return errors.New("a summary compaction carries a summary and no stubs")
 		}
-		if indexOf(raw, c.FirstKept) < 0 {
+		if !on.shows(c.FirstKept) {
 			return fmt.Errorf("compaction keeps from %q, no message on the path", c.FirstKept)
 		}
 	}
@@ -599,6 +622,73 @@ func (s *State) compactionOK(c Compaction, leaf string) error {
 		}
 	}
 	return nil
+}
+
+// messageOf finds the message record id owns in the transcript (items): the
+// record's seq, and that of the first record of its turn (its own, for a
+// message of no turn); false when it owns none. The transcript along a path
+// shows the message when both records are on it. Turns, their steps and
+// steers, and the messages between turns are each in record order, so it
+// searches and scans nothing.
+func (s *State) messageOf(id string) (seq, start uint64, ok bool) {
+	n, ok := s.nodes[id]
+	if id == "" || !ok {
+		return 0, 0, false
+	}
+	seq = n.seq
+	if _, ok := slices.BinarySearchFunc(s.extras, seq, func(e shown, seq uint64) int { return cmp.Compare(e.seq, seq) }); ok {
+		return seq, seq, true
+	}
+	i, ok := slices.BinarySearchFunc(s.Turns, seq, func(t Turn, seq uint64) int { return cmp.Compare(t.StartSeq, seq) })
+	if ok {
+		return seq, seq, true
+	}
+	if i == 0 {
+		return 0, 0, false
+	}
+	t := &s.Turns[i-1] // the turn open at seq, if one was
+	if _, ok = slices.BinarySearchFunc(t.Models, seq, func(m ModelStep, seq uint64) int { return cmp.Compare(m.Seq, seq) }); !ok {
+		_, ok = slices.BinarySearchFunc(t.Steers, seq, func(st Steer, seq uint64) int { return cmp.Compare(st.Seq, seq) })
+	}
+	return seq, t.StartSeq, ok
+}
+
+// pathWalk walks a path back from its leaf, each run of it (node.run) once
+// and no further than it was asked about: a compaction names many records,
+// and a session holds many compactions.
+type pathWalk struct {
+	s    *State
+	next string    // the record to read next; "": the root was reached
+	runs []pathRun // the runs read, the last on the path first
+}
+
+// pathRun is a run on a path: every record from seq first to seq last.
+type pathRun struct{ first, last uint64 }
+
+// has reports that the record at seq is on the path.
+func (w *pathWalk) has(seq uint64) bool {
+	for w.next != "" && (len(w.runs) == 0 || w.runs[len(w.runs)-1].first > seq) { // a record's parent is always an earlier one
+		n, ok := w.s.nodes[w.next]
+		if !ok {
+			w.next = ""
+			break
+		}
+		first := n
+		if n.run != nil {
+			first = n.run
+		}
+		w.runs = append(w.runs, pathRun{first.seq, n.seq})
+		w.next = first.parent
+	}
+	i, _ := slices.BinarySearchFunc(w.runs, seq, func(r pathRun, seq uint64) int { return cmp.Compare(seq, r.first) })
+	return i < len(w.runs) && seq <= w.runs[i].last // the last run that starts at seq or before it
+}
+
+// shows reports that the transcript along the path holds a message record
+// id owns.
+func (w *pathWalk) shows(id string) bool {
+	seq, start, ok := w.s.messageOf(id)
+	return ok && w.has(seq) && w.has(start)
 }
 
 // writable checks a plan against the session as it is now, before it
@@ -682,6 +772,14 @@ func contained[T any](c *CompactConfig, what string, fn func() (T, error)) (v T,
 // (State.Clone shares message content).
 func CloneMessages(ms []core.Message) []core.Message {
 	out := make([]core.Message, len(ms))
+	copy(out, ms)
+	ownContent(out)
+	return out
+}
+
+// ownContent gives each message of ms a copy of its content, as
+// CloneMessages does, in the caller's own slice.
+func ownContent(ms []core.Message) {
 	for i, m := range ms {
 		content := make([]core.Part, len(m.Content))
 		for j, p := range m.Content {
@@ -699,10 +797,8 @@ func CloneMessages(ms []core.Message) []core.Message {
 		if m.Content == nil {
 			content = nil
 		}
-		m.Content = content
-		out[i] = m
+		ms[i].Content = content
 	}
-	return out
 }
 
 func msgsOf(its []item) []core.Message {
@@ -951,7 +1047,7 @@ func (s *State) pathCounts() (automatic, turnsSince int) {
 		starts[t.Start] = true
 	}
 	seen := false
-	for id := s.Leaf; id != ""; id = s.nodes[id].parent {
+	for id := s.Leaf; id != ""; id = s.node(id).parent {
 		if c, ok := s.compacts[id]; ok {
 			if c.c.Reason != journal.CompactManual {
 				seen = true
@@ -975,29 +1071,41 @@ func (s *State) pathCounts() (automatic, turnsSince int) {
 // false when there is no honest signal: no step on the path, or a
 // compaction after it (the report describes the context before it).
 func (s *State) measured() (input int64, since []core.Message, ok bool) {
-	on := s.line(s.Leaf)
-	var seq uint64
-	for _, t := range s.Turns {
-		for _, m := range t.Models {
-			if on.has(m.Seq) && m.Seq > seq {
-				seq, input = m.Seq, m.Response.Usage.InputTokens
+	turn, step := len(s.Turns), 0
+	before := func(seq uint64) *ModelStep { // the last model step at seq or before it; seq falls from call to call
+		for {
+			for ; step > 0; step-- {
+				if m := &s.Turns[turn].Models[step-1]; m.Seq <= seq {
+					return m
+				}
 			}
+			if turn == 0 {
+				return nil
+			}
+			turn--
+			step = len(s.Turns[turn].Models)
 		}
 	}
-	if seq == 0 {
-		return 0, nil, false
-	}
-	for _, c := range s.compacts {
-		if on.has(c.seq) && c.seq > seq {
+	var m *ModelStep
+	for id := s.Leaf; m == nil; id = s.node(id).parent {
+		if _, ok := s.compacts[id]; ok || id == "" {
 			return 0, nil, false
 		}
+		n := s.node(id).seq
+		if m = before(n); m == nil {
+			return 0, nil, false
+		}
+		if m.Seq != n {
+			m = nil
+		}
 	}
-	for _, it := range s.modelContext(s.Leaf) {
-		if it.seq >= seq {
+	// No compaction came since: what follows the step is shown as recorded.
+	for _, it := range s.tail(s.Leaf, m.Seq) {
+		if it.seq >= m.Seq && !silent(it.msg) {
 			since = append(since, it.msg)
 		}
 	}
-	return input, since, true
+	return m.Response.Usage.InputTokens, since, true
 }
 
 // autoCompact is the trigger, before a model step: with a window known
@@ -1384,7 +1492,7 @@ func (in Inbox) offerCompaction(ctx context.Context, k journal.SessionKey, from 
 func (in Inbox) Uncompact(ctx context.Context, k journal.SessionKey, from Sender, key string) (journal.InboxRow, error) {
 	target, found := "", false
 	if err := in.held(ctx, k, "", true, func(s *State) {
-		for id := s.Leaf; id != "" && !found; id = s.nodes[id].parent {
+		for id := s.Leaf; id != "" && !found; id = s.node(id).parent {
 			if _, found = s.compacts[id]; found {
 				target = s.parentOf(id)
 			}

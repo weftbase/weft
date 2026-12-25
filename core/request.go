@@ -877,7 +877,7 @@ func (rr *requestRecord) emit(ctx context.Context, body requestBody) {
 	if !r.captureOn(ctx) {
 		body.Params.Stop, content = nil, contentStripped
 	}
-	b, err := json.Marshal(body)
+	b, err := recordJSON(body)
 	if err != nil {
 		r.debug(ctx, body.Step, "request", err)
 		return
@@ -900,7 +900,7 @@ func (rr *requestRecord) emit(ctx context.Context, body requestBody) {
 }
 
 func (r *recorder) emitPrompt(ctx context.Context, step int, hash, text string, segments []promptSegment) bool {
-	b, err := json.Marshal(promptBody{Hash: hash, Text: text, Segments: segments})
+	b, err := recordJSON(promptBody{Hash: hash, Text: text, Segments: segments})
 	if err != nil {
 		r.debug(ctx, step, "prompt", err)
 		return false
@@ -921,7 +921,7 @@ func (r *recorder) emitTools(ctx context.Context, a *Agent, step int, hash strin
 		return false
 	}
 	skipped, more := a.skippedEntries(tools)
-	b, err := json.Marshal(toolsBody{Hash: hash, Tools: entries, Skipped: skipped, SkippedMore: more})
+	b, err := recordJSON(toolsBody{Hash: hash, Tools: entries, Skipped: skipped, SkippedMore: more})
 	if err != nil {
 		r.debug(ctx, step, "tools", err)
 		return false
@@ -941,7 +941,7 @@ func (r *recorder) emitTools(ctx context.Context, a *Agent, step int, hash strin
 // step's other records with it; ok is false then, so a prompt or
 // catalog whose record did not go is not marked recorded and is tried
 // again at the next step.
-func (r *recorder) emitRecord(ctx context.Context, step int, eventName string, body []byte, attrs []attribute.KeyValue) (ok bool) {
+func (r *recorder) emitRecord(ctx context.Context, step int, eventName string, body string, attrs []attribute.KeyValue) (ok bool) {
 	defer func() {
 		if p := recover(); p != nil {
 			ok = false
@@ -952,11 +952,11 @@ func (r *recorder) emitRecord(ctx context.Context, step int, eventName string, b
 	rec.SetTimestamp(time.Now())
 	rec.SetEventName(eventName)
 	rec.SetSeverity(log.SeverityInfo)
-	rec.SetBody(attribute.StringValue(string(body)))
+	rec.SetBody(attribute.StringValue(body))
 	if r.agent != "" {
 		attrs = append(attrs, semconv.GenAIAgentName(r.agent))
 	}
-	attrs = append(attrs, metadataAttrs(ctx)...)
+	attrs = append(attrs, r.metadata(ctx)...)
 	rec.AddAttributes(attrs...)
 	r.emitLog(ctx, rec)
 	return true
@@ -1061,7 +1061,7 @@ func (r *recorder) recordView(ctx context.Context, step int, transcript, sent []
 		return -1, true
 	}
 	idx := r.messagesIdx.Add(1) - 1
-	r.emitRecord(ctx, step, eventNameMessages, b, []attribute.KeyValue{
+	r.emitRecord(ctx, step, eventNameMessages, string(b), []attribute.KeyValue{
 		attrRecord.String("messages"),
 		attrRunID.String(r.runID),
 		attrContent.String(contentFull),

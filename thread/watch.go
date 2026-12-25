@@ -102,23 +102,17 @@ func (s *Session) tailEntries(ctx context.Context, after uint64, yield func(Entr
 func (s *Session) seed(ctx context.Context, after uint64) (entries, error) {
 	var es entries
 	err := s.view(ctx, func(v *engine.View) error {
-		for _, r := range v.Records[:min(int(after), len(v.Records))] {
-			es.entry(r)
-		}
+		es = entriesPast(v.Records[:min(int(after), len(v.Records))])
 		return nil
 	})
 	if !errors.Is(err, ErrErased) {
 		return es, err
 	}
-	es = entries{}
 	rs, err := s.st.views.Remains(ctx, s.key, int(after))
 	if err != nil {
 		return entries{}, err
 	}
-	for _, r := range rs {
-		es.entry(r)
-	}
-	return es, nil
+	return entriesPast(rs), nil
 }
 
 // watch is tail of the session from seq after, with its waiting hook:

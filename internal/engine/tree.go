@@ -105,12 +105,17 @@ type Custom struct {
 type node struct {
 	parent string // "": the root
 	seq    uint64
+	depth  uint32 // the number of records from the root to it, itself included
 	msg    bool   // it carries a message the model may be shown
 	leaf   bool   // a leaf record: a move, never a branch target
-	target string // a leaf record's target, the record it moved to
 	// read: what was shown on the line was read here, by a model call, a
 	// compaction or a branch summary (reads).
-	read bool
+	read   bool
+	target string // a leaf record's target, the record it moved to
+	step   string // the step the record names; "": none
+	// run is the first record of the run it is in: the records before it on
+	// its line that were written one right after the other. nil: itself.
+	run *node
 	// left is, for a branch summary, the end of the branch it tells of:
 	// where the leaf record written right before it was appended. After
 	// any other record it is on the summary's own line and tells of
@@ -145,20 +150,33 @@ type Tree struct {
 	// it (State.owner).
 	Pinned map[string]bool
 
-	nodes  map[string]node
-	last   string  // the id of the last record
-	extras []shown // branch summaries and custom messages, in seq order
+	nodes  map[string]*node // never written once in here: State.Clone shares them
+	last   string           // the id of the last record
+	extras []shown          // branch summaries and custom messages, in seq order
+}
+
+// node is the record id's place in the tree; the zero node when the tree
+// does not hold it.
+func (t *Tree) node(id string) node {
+	if n, ok := t.nodes[id]; ok {
+		return *n
+	}
+	return node{}
 }
 
 // attach adds r to the tree under the current leaf and makes it the
 // leaf. A leaf record then moves the leaf to its target (Tree.leaf).
 func (t *Tree) attach(r journal.Record) {
 	if t.nodes == nil {
-		t.nodes = map[string]node{}
+		t.nodes = map[string]*node{}
 	}
-	n := node{parent: t.Leaf, seq: r.Seq, msg: carriesMessage(r), leaf: r.Kind == journal.KindLeaf, read: reads(r)}
+	p := t.nodes[t.Leaf]
+	n := &node{parent: t.Leaf, seq: r.Seq, depth: t.node(t.Leaf).depth + 1, msg: carriesMessage(r), leaf: r.Kind == journal.KindLeaf, step: r.Step, read: reads(r)}
+	if p != nil && p.seq+1 == r.Seq {
+		n.run = cmp.Or(p.run, p)
+	}
 	if r.Kind == journal.KindBranchSummary {
-		n.left = t.nodes[t.last].parent
+		n.left = t.node(t.last).parent
 	}
 	t.nodes[r.ID] = n
 	t.Leaf, t.last = r.ID, r.ID
@@ -202,11 +220,11 @@ func (t *Tree) held(id string) bool {
 
 // branchable reports a record a branch may move to: one the tree holds
 // that is not a leaf record ("" the root is one).
-func (t *Tree) branchable(id string) bool { return t.held(id) && !t.nodes[id].leaf }
+func (t *Tree) branchable(id string) bool { return t.held(id) && !t.node(id).leaf }
 
 // parentOf is the parent of the record id; "" for the root or a record
 // the tree does not hold.
-func (t *Tree) parentOf(id string) string { return t.nodes[id].parent }
+func (t *Tree) parentOf(id string) string { return t.node(id).parent }
 
 // Path returns the ids of the records from the root to id, inclusive,
 // in record order: the chain of parent links. A leaf record's own parent
@@ -217,7 +235,7 @@ func (t *Tree) Path(id string) ([]string, error) {
 		return nil, fmt.Errorf("%w: record %q", ErrNoRecord, id)
 	}
 	var out []string
-	for ; id != ""; id = t.nodes[id].parent {
+	for ; id != ""; id = t.node(id).parent {
 		out = append(out, id)
 	}
 	slices.Reverse(out)
@@ -229,22 +247,33 @@ func (t *Tree) Path(id string) ([]string, error) {
 type line []lineRec
 
 type lineRec struct {
-	seq  uint64
-	id   string
-	read bool // node.read
+	seq uint64
+	id  string
 }
 
 // line is the path from the root to id. A record's parent is always an
 // earlier one, so its seqs rise.
-func (t *Tree) line(id string) line {
-	var on line
-	for id != "" {
-		n := t.nodes[id]
-		on = append(on, lineRec{seq: n.seq, id: id, read: n.read})
+func (t *Tree) line(id string) line { return t.lineFrom(id, 0) }
+
+// lineFrom is the end of the path from the root to id: its records at seq
+// from or after it.
+func (t *Tree) lineFrom(id string, from uint64) line {
+	n, ok := t.nodes[id]
+	if !ok || n.seq < from {
+		return nil
+	}
+	size := uint64(n.depth)
+	if from > 0 {
+		size = min(size, n.seq-from+1)
+	}
+	on := make(line, size)
+	i := len(on)
+	for ; id != "" && n.seq >= from; n = t.nodes[id] {
+		i--
+		on[i] = lineRec{seq: n.seq, id: id}
 		id = n.parent
 	}
-	slices.Reverse(on)
-	return on
+	return on[i:]
 }
 
 // find is the place of the first record at seq or after it, and whether it
@@ -253,12 +282,12 @@ func (l line) find(seq uint64) (int, bool) {
 	return slices.BinarySearchFunc(l, seq, func(r lineRec, seq uint64) int { return cmp.Compare(r.seq, seq) })
 }
 
-// readBetween reports a read (reads) on the line after the record at seq
+// readBetween reports a read (reads) on the line l after the record at seq
 // from and before the one at seq to; neither need be on it.
-func (l line) readBetween(from, to uint64) bool {
+func (t *Tree) readBetween(l line, from, to uint64) bool {
 	i, _ := l.find(from + 1)
 	for ; i < len(l) && l[i].seq < to; i++ {
-		if l[i].read {
+		if t.node(l[i].id).read {
 			return true
 		}
 	}
@@ -305,8 +334,9 @@ func (s *State) leaf(r journal.Record) error {
 		return fmt.Errorf("leaf to %q, a record the journal does not hold", h.Target)
 	}
 	if n, ok := s.nodes[r.ID]; ok {
-		n.target = h.Target
-		s.nodes[r.ID] = n
+		moved := *n // another State may hold n (Clone)
+		moved.target = h.Target
+		s.nodes[r.ID] = &moved
 	}
 	s.Leaf = h.Target
 	return nil
@@ -532,28 +562,11 @@ func (s *State) owner(id string) string {
 	if !ok {
 		return id
 	}
-	for _, t := range s.Turns {
-		for _, m := range t.Models {
-			for _, tid := range m.Tools {
-				for _, r := range s.Steps[tid].Results {
-					if r.Seq == n.seq {
-						return s.idAt(m.Seq)
-					}
-				}
-			}
-		}
+	ts := s.Steps[n.step]
+	if ts == nil || !slices.ContainsFunc(ts.Results, func(r Result) bool { return r.Seq == n.seq }) {
+		return id
 	}
-	return id
-}
-
-// idAt is the id of the record at seq the tree holds; "" if none.
-func (s *State) idAt(seq uint64) string {
-	for id, n := range s.nodes {
-		if n.seq == seq {
-			return id
-		}
-	}
-	return ""
+	return s.Turns[ts.at[0]].Models[ts.at[1]].record
 }
 
 // effects reports a turn that wrote an intent for a call that is not
@@ -822,7 +835,7 @@ func (in Inbox) Branch(ctx context.Context, k journal.SessionKey, from Sender, k
 	var leaf string
 	if err := in.held(ctx, k, target, true, func(s *State) {
 		if branchable = s.branchable(target); branchable && cfg.sum != nil {
-			left, leaf = CloneMessages(s.left(s.nodes[s.branchFrom(target)].seq)), s.Leaf
+			left, leaf = CloneMessages(s.left(s.node(s.branchFrom(target)).seq)), s.Leaf
 		}
 	}); err != nil {
 		return journal.InboxRow{}, err
@@ -1070,7 +1083,7 @@ func (in Inbox) Pin(ctx context.Context, k journal.SessionKey, from Sender, key,
 		return journal.InboxRow{}, fmt.Errorf("%w: pin names no record", ErrInboxInput)
 	}
 	var pinnable bool
-	if err := in.held(ctx, k, target, false, func(s *State) { pinnable = s.nodes[target].msg }); err != nil {
+	if err := in.held(ctx, k, target, false, func(s *State) { pinnable = s.node(target).msg }); err != nil {
 		return journal.InboxRow{}, err
 	}
 	if !pinnable {
@@ -1095,7 +1108,7 @@ func (in *Inbox) branchOffered(ctx context.Context, k journal.SessionKey, dedupe
 			return r, true, nil
 		}
 	}
-	var n node
+	var n *node
 	var ok bool
 	if err := in.view(ctx, k, func(v *View) error {
 		n, ok = v.State.nodes[branchLeafID(dedupeKey)]

@@ -58,8 +58,8 @@ func (m *model) Stream(ctx context.Context, req core.ModelRequest) iter.Seq2[cor
 		// escape hatch's options ride after it: weft's injection first,
 		// the caller's merge last (caller wins).
 		reqOpts := m.requestOptions()
-		var end endMark
-		reqOpts = append(reqOpts, option.WithMiddleware(end.watch))
+		var tail adapterkit.StreamTail
+		reqOpts = append(reqOpts, watch(&tail))
 		if obj := thinkingObj(req.Thinking); m.dialect == DialectObject && obj != nil {
 			reqOpts = append([]option.RequestOption{option.WithMiddleware(injectThinking(obj))}, reqOpts...)
 		}
@@ -157,6 +157,11 @@ func (m *model) Stream(ctx context.Context, req core.ModelRequest) iter.Seq2[cor
 		}
 		reader.wait()
 		if err := reader.stream.Err(); err != nil {
+			// Behind a finish reason a page cut nothing of the answer, and to
+			// ask again would pay for it twice.
+			if finish == "" {
+				err = tail.Err("openai", err)
+			}
 			yield(nil, adapterkit.TerminalErr(ctx, needsResponses(err, req)))
 			return
 		}
@@ -173,7 +178,7 @@ func (m *model) Stream(ctx context.Context, req core.ModelRequest) iter.Seq2[cor
 		// answer with a finish reason, and the stream with [DONE];
 		// compatible servers may leave out the first, so either will do.
 		// With neither, a proxy or the server closed the stream early.
-		if finish == "" && (!said || !end.seen) {
+		if finish == "" && (!said || !tail.Done()) {
 			yield(nil, fmt.Errorf("openai: the stream ended before a finish reason or [DONE]: %w", io.ErrUnexpectedEOF))
 			return
 		}
@@ -238,38 +243,16 @@ func needsResponses(err error, req core.ModelRequest) error {
 	return err
 }
 
-// endMark watches a response body for the stream's end mark, a line
-// `data: [DONE]`: the SDK swallows it without a word. seen may be read
-// once the reader goroutine is done.
-type endMark struct {
-	body io.ReadCloser
-	line []byte // the current line's start
-	seen bool
-}
-
-func (e *endMark) watch(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
-	resp, err := next(r)
-	if err == nil && resp != nil && resp.Body != nil {
-		*e = endMark{body: resp.Body}
-		resp.Body = e
-	}
-	return resp, err
-}
-
-func (e *endMark) Read(p []byte) (int, error) {
-	n, err := e.body.Read(p)
-	for _, c := range p[:n] {
-		if c == '\n' || c == '\r' {
-			e.line = e.line[:0]
-		} else if len(e.line) < len("data: [DONE]") {
-			e.line = append(e.line, c)
-			e.seen = e.seen || string(e.line) == "data: [DONE]" || string(e.line) == "data:[DONE]"
+// watch is the request middleware that puts tail on the response's body.
+func watch(tail *adapterkit.StreamTail) option.RequestOption {
+	return option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		resp, err := next(r)
+		if err == nil && resp != nil && resp.Body != nil {
+			resp.Body = tail.Watch(resp.Body)
 		}
-	}
-	return n, err
+		return resp, err
+	})
 }
-
-func (e *endMark) Close() error { return e.body.Close() }
 
 // reasoningContent surfaces a compatible server's reasoning: the field
 // reasoning_content (DeepSeek, GLM, Kimi), else reasoning (vLLM,
@@ -300,6 +283,7 @@ type streamReader struct {
 	ack    chan struct{}
 	done   chan struct{}
 	idle   time.Duration
+	timer  *time.Timer // of next, used again for every gap
 	// stream is opened by the reader goroutine before its first
 	// handshake, so it is safe to read after next() reported a chunk
 	// (or the end) and after wait(); never before.
@@ -350,9 +334,14 @@ func (r *streamReader) start(open func() *ssestream.Stream[openai.ChatCompletion
 func (r *streamReader) next() (ok, idleHit bool) {
 	var timeout <-chan time.Time
 	if r.idle > 0 {
-		t := time.NewTimer(r.idle)
-		defer t.Stop()
-		timeout = t.C
+		if r.timer == nil {
+			r.timer = time.NewTimer(r.idle)
+		} else {
+			r.timer.Reset(r.idle)
+		}
+		// Stopped while the consumer works: only the wait counts.
+		defer r.timer.Stop()
+		timeout = r.timer.C
 	}
 	select {
 	case ok := <-r.ready:

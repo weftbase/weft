@@ -244,6 +244,10 @@ func TestFoldSplitEquivalence(t *testing.T) {
 				}
 				for i, at := range points {
 					fk := e.fork(at, fmt.Sprintf("f%d-%d", seed, i))
+					fs := e.foldOf(fk)
+					if st, err := e.store.Stat(ctx, fk); err != nil || st.Reserve != ReserveOf(&fs) || st.OpenTurn != OpenTurnOf(&fs) {
+						t.Fatalf("seed %d fork at %d: stored reserve %d and open turn %q (%v), its fold says %d and %q", seed, at, st.Reserve, st.OpenTurn, err, ReserveOf(&fs), OpenTurnOf(&fs))
+					}
 					checkStored(t, fmt.Sprintf("seed %d fork %s at %d", seed, fk.ID, at), e.store, fk)
 					if _, _, err := d.in.Send(ctx, fk, user, d.key("fm"), core.User("on the fork")); err != nil {
 						t.Fatal(err)

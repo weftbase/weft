@@ -15,6 +15,6 @@ use (
 // Move them with the version.
 
 replace (
-	github.com/weftbase/weft v0.29.0 => ./
-	github.com/weftbase/weft/core v0.29.0 => ./core
+	github.com/weftbase/weft v0.29.1 => ./
+	github.com/weftbase/weft/core v0.29.1 => ./core
 )

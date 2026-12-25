@@ -18,7 +18,7 @@ type ChildInfo struct {
 	// slot) or never was (the call was refused, canceled, or answered by
 	// the parent agent's tool middleware) names the key its child has or
 	// would have had: no session is stored under it.
-	Key SessionKey `json:"key"`
+	Key SessionKey `json:"key,omitzero"`
 	// Subagent is the name of the subagent whose call started the child; ""
 	// for a delegation by code, and for a call of an erased parent (its
 	// records hold no call any more).

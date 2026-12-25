@@ -42,7 +42,7 @@ type ToolApproval struct {
 	// session that started that child; zero for a call of a session that
 	// is not a child. A parent's lists (Session.ToolApprovals,
 	// Result.ToolApprovals) carry its children's approvals this way.
-	Session SessionKey `json:"session"`
+	Session SessionKey `json:"session,omitzero"`
 	Parent  SessionKey `json:"parent,omitzero"`
 	// Turn is the id of the turn the call belongs to (Session.Turn).
 	Turn string `json:"turn,omitempty"`
@@ -264,7 +264,8 @@ func (waitApplied) applyDecide(c *decideConfig) { c.wait = true }
 
 // WaitApplied returns the DecideOption that makes an answer verb wait
 // until a Worker has read the answer, and say how it fared: nil when it
-// closed the approval or was counted toward its quorum;
+// closed the approval or was counted toward its quorum (for Submit, also
+// when the same signed decision from another sender did);
 // ErrApprovalClosed when another answer was applied first
 // (ErrApprovalExpired when the approval expired first); ErrBadSignature
 // when the worker did not verify a signed one; ErrSignatureRequired
@@ -610,9 +611,10 @@ func (s *Session) rowRead(ctx context.Context, row, head uint64, judge func(v *e
 
 // judge reports how the decision record rec, offered at at (its inbox
 // row's time; zero when unknown), fared: nil when it closed its
-// approval or was counted toward its quorum, and for a redelivery of a
-// signed decision recorded before; else why the worker kept it as
-// evidence (engine.JudgeAnswer, refusalError).
+// approval or was counted toward its quorum, or when the same signed
+// decision, offered by another sender, did; else why the worker kept it
+// as evidence (engine.JudgeAnswer, refusalError), for a repeat of a signed
+// decision why it kept the first.
 func (h *ToolApprovalHandle) judge(s *Session, v *engine.View, rec journal.StoredRecord, at time.Time) error {
 	a, applied, why, ok := engine.JudgeAnswer(v, rec, at, h.st.decisionKeys())
 	switch {
@@ -620,6 +622,17 @@ func (h *ToolApprovalHandle) judge(s *Session, v *engine.View, rec journal.Store
 		return invalidDecision(errors.New("the decision names no approval of the session"))
 	case applied:
 		return nil
+	}
+	// The same signed decision from another sender's row: it fared as the
+	// first one did, as a Submit after both is told (retried).
+	if sd, ok := engine.SignedOf(s.key, rec); ok {
+		first, ok := engine.AnsweredSigned(v, sd, h.st.decisionKeys())
+		switch {
+		case ok && a.Counted(first.Seq):
+			return nil
+		case ok && first.Seq < rec.Seq:
+			return h.retried(s, v, a, first, decideConfig{wait: true})
+		}
 	}
 	return refusalError(a, rec, why)
 }

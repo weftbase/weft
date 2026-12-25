@@ -631,8 +631,16 @@ func Prompt(text string) RunOption { return promptOption(text) }
 
 type messagesOption []Message
 
+// transcriptRoom is the room Messages leaves behind a transcript for what
+// the run adds, so that the first message does not copy it whole again.
+const transcriptRoom = 8
+
 func (o messagesOption) applyRun(c *runConfig) {
-	c.messages = append(c.messages, o...)
+	if len(o) == 0 {
+		return
+	}
+	// The run's own copy: it goes on to be RunResult.Messages.
+	c.messages = append(slices.Grow(c.messages, len(o)+transcriptRoom), o...)
 	for _, m := range o {
 		c.toolParts = c.toolParts || slices.ContainsFunc(m.Content, func(p Part) bool {
 			switch p.(type) {

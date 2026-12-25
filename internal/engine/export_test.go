@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/weftbase/weft/journal"
@@ -166,4 +168,79 @@ func (o *Observer) ObserveCommitted(h journal.Header, st State, recs []journal.S
 func WithResultCap(s State, n int) State {
 	s.capOf = func(string) int { return n }
 	return s
+}
+
+// TranscriptOwners is the ids of the records whose messages the
+// transcript along the path to leaf holds.
+func TranscriptOwners(s State, leaf string) map[string]bool {
+	out := map[string]bool{}
+	for _, it := range s.items(leaf) {
+		if it.id != "" {
+			out[it.id] = true
+		}
+	}
+	return out
+}
+
+// CompactionOK is compactionOK.
+func CompactionOK(s State, c Compaction, leaf string) error { return s.compactionOK(c, leaf) }
+
+// CompactionOK029 is compactionOK as weft 0.29.0 judged a compaction: by
+// the whole transcript up to it.
+func CompactionOK029(s State, c Compaction, leaf string) error {
+	raw := s.items(leaf)
+	switch {
+	case c.Reason == "":
+		return errors.New("compaction with no reason")
+	case c.trim():
+		if c.Summary != "" || len(c.Stubs) == 0 {
+			return errors.New("a trim carries stubs and no summary")
+		}
+		for _, st := range c.Stubs {
+			if st.CallID == "" || indexOf(raw, st.Record) < 0 {
+				return fmt.Errorf("trim stub of %q call %q, no message on the path", st.Record, st.CallID)
+			}
+		}
+	default:
+		if c.Summary == "" || len(c.Stubs) > 0 {
+			return errors.New("a summary compaction carries a summary and no stubs")
+		}
+		if indexOf(raw, c.FirstKept) < 0 {
+			return fmt.Errorf("compaction keeps from %q, no message on the path", c.FirstKept)
+		}
+	}
+	for _, id := range c.Pinned {
+		if n, ok := s.nodes[id]; !ok || !n.msg {
+			return fmt.Errorf("compaction pins %q, no record that carries a message", id)
+		}
+	}
+	return nil
+}
+
+// Owner is owner; OwnerByScan reads the same from every step of the
+// session.
+func Owner(s State, id string) string { return s.owner(id) }
+
+func OwnerByScan(s State, id string) string {
+	n, ok := s.nodes[id]
+	if !ok {
+		return id
+	}
+	for _, t := range s.Turns {
+		for _, m := range t.Models {
+			for _, tid := range m.Tools {
+				for _, r := range s.Steps[tid].Results {
+					if r.Seq != n.seq {
+						continue
+					}
+					for id, n := range s.nodes {
+						if n.seq == m.Seq {
+							return id
+						}
+					}
+				}
+			}
+		}
+	}
+	return id
 }

@@ -16,10 +16,12 @@ import (
 // checkClone checks State.Clone on recs, the records of the session
 // whose header is h: for every split point whose prefix folds, a clone
 // of the prefix's fold equals it; applying the rest of the records to
-// the clone, and changing it as a writer does (a wait's and an intent's
-// At), leaves the prefix's fold equal to a fresh fold of the prefix,
-// read by another goroutine while the clone changes (so -race sees any
-// memory the two share); and the clone ends equal to the full fold.
+// the clone, and changing it as a writer does (the At of a wait and
+// an intent it just folded in), leaves the prefix's fold equal to a fresh fold of
+// the prefix, read by another goroutine while the clone changes (so -race
+// sees any memory the two share); the same the other way round, the
+// prefix's fold going on while the clone is read, as a session's view goes
+// on beside a wake; and the clone ends equal to the full fold.
 func checkClone(t *testing.T, name string, h journal.Header, recs []journal.StoredRecord) {
 	t.Helper()
 	all, allErr := FoldSession(h, recs)
@@ -39,25 +41,37 @@ func checkClone(t *testing.T, name string, h journal.Header, recs []journal.Stor
 		if err != nil {
 			t.Fatal(err)
 		}
-		read := make(chan string)
-		go func() {
-			read <- firstDiff(reflect.ValueOf(pre), reflect.ValueOf(fresh), "State")
-		}()
-		_ = c.ApplyTail(recs[i:]) // its outcome is checked on a clean clone below
-		for _, ts := range c.Steps {
-			if ts.Wait != nil {
-				ts.Wait.At = ts.Wait.At.Add(time.Hour)
+		// alone folds the rest into one of the two while the other is read, and says where the other changed.
+		alone := func(changed, kept *State) {
+			t.Helper()
+			read := make(chan string)
+			go func() {
+				read <- firstDiff(reflect.ValueOf(*kept), reflect.ValueOf(fresh), "State")
+			}()
+			for _, r := range recs[i:] { // the outcome is checked on a clean clone below
+				if changed.Apply(r) != nil {
+					break
+				}
+				ts := changed.Steps[r.Step]
+				switch {
+				case r.Kind == journal.KindWait:
+					ts.Wait.At = ts.Wait.At.Add(time.Hour)
+				case r.Phase == journal.PhaseIntent && ts != nil:
+					in := &ts.Intents[len(ts.Intents)-1]
+					in.At = in.At.Add(time.Hour)
+				}
 			}
-			for j := range ts.Intents {
-				ts.Intents[j].At = ts.Intents[j].At.Add(time.Hour)
+			if d := <-read; d != "" {
+				t.Fatalf("%s: split at %d: one State changed while the other did, at %s", name, i, d)
+			}
+			if d := firstDiff(reflect.ValueOf(*kept), reflect.ValueOf(fresh), "State"); d != "" {
+				t.Fatalf("%s: split at %d: one State changed with the other, at %s", name, i, d)
 			}
 		}
-		if d := <-read; d != "" {
-			t.Fatalf("%s: split at %d: the original changed while the clone did, at %s", name, i, d)
-		}
-		if d := firstDiff(reflect.ValueOf(pre), reflect.ValueOf(fresh), "State"); d != "" {
-			t.Fatalf("%s: split at %d: the original changed with the clone, at %s", name, i, d)
-		}
+		alone(&c, &pre)
+		c = pre.Clone()
+		alone(&pre, &c)
+		pre = c
 		c = pre.Clone()
 		err = c.ApplyTail(recs[i:])
 		switch {

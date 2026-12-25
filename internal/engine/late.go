@@ -25,17 +25,24 @@ type lateShown struct {
 	news []item
 }
 
-// lateAnswers judges every late answer of the session on the line on. A
+// lateAnswers judges every late answer of the session on the line to leaf:
+// on, or nil for a caller that has not made the whole line. A
 // call whose model step is not on it shows nothing, unless a branch
 // summary on it tells of the call (summarized) and is older than the
 // answer: an answer the summary was made with is in its text.
-func (s *State) lateAnswers(on line) lateShown {
+func (s *State) lateAnswers(leaf string, on line) lateShown {
 	var out lateShown
 	var told map[uint64]uint64
 	for id, t := range s.Steps {
+		if len(t.Results) < 2 {
+			continue // nothing replaced its result
+		}
 		unknown, late, ok := t.replaced()
 		if !ok {
 			continue
+		}
+		if on == nil {
+			on = s.line(leaf)
 		}
 		cur := t.Current()
 		at := s.models[cur.Model]
@@ -45,7 +52,7 @@ func (s *State) lateAnswers(on line) lateShown {
 		}
 		since := uint64(0) // what is newer than it is told here
 		if on.has(model) {
-			if on.readBetween(unknown.Seq, late.Seq) {
+			if s.readBetween(on, unknown.Seq, late.Seq) {
 				if out.stays == nil {
 					out.stays = map[string]Result{}
 				}
@@ -82,14 +89,14 @@ func (s *State) lateAnswers(on line) lateShown {
 func (s *State) summarized(on line, only map[string]bool) map[uint64]uint64 {
 	told := map[uint64]uint64{}
 	for _, r := range on {
-		if s.nodes[r.id].left == "" || only != nil && !only[r.id] {
+		if s.node(r.id).left == "" || only != nil && !only[r.id] {
 			continue
 		}
-		for todo := []string{s.nodes[r.id].left}; len(todo) > 0; {
+		for todo := []string{s.node(r.id).left}; len(todo) > 0; {
 			id := todo[len(todo)-1]
 			todo = todo[:len(todo)-1]
 			for id != "" {
-				n := s.nodes[id]
+				n := s.node(id)
 				if _, seen := told[n.seq]; seen || on.has(n.seq) {
 					break
 				}

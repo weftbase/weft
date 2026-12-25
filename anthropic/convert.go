@@ -2,9 +2,14 @@ package anthropic
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/weftbase/weft/core"
 	"github.com/weftbase/weft/internal/adapterkit"
 )
@@ -136,12 +141,9 @@ func (m *model) params(req core.ModelRequest) (anthropic.MessageNewParams, error
 			}
 		}
 	}
-	// Converted per request: conversion is microseconds against the
-	// network round trip, and the pointer-keyed cache this replaced
-	// never evicted — an unbounded leak under a per-step ToolSource
-	// (ADR 0013, 2026-09-18).
-	for _, t := range req.Tools {
-		p.Tools = append(p.Tools, convertTool(t))
+	for _, tool := range m.tools.Convert(req.Tools, convertTool) {
+		// tool is this request's own copy: the cache mark goes on it.
+		p.Tools = append(p.Tools, anthropic.ToolUnionParam{OfTool: &tool})
 	}
 	// Prompt-cache markers: the three stable prefix edges,
 	// applied last so the final positions are final.
@@ -297,9 +299,9 @@ func assistantBlocks(msg core.Message) []anthropic.ContentBlockParamUnion {
 	return blocks
 }
 
-// convertTool converts a ToolDef to the SDK's tool type. Conversion
-// runs per request (ADR 0013: the pointer-keyed cache never evicted).
-func convertTool(t *core.ToolDef) anthropic.ToolUnionParam {
+// convertTool converts a ToolDef to the SDK's tool type. Requests share
+// what it points at (adapterkit.ToolCache).
+func convertTool(t *core.ToolDef) anthropic.ToolParam {
 	// The API requires input_schema, on a tool that takes nothing too. The
 	// SDK leaves a zero schema out, so its type is always set.
 	tool := anthropic.ToolParam{Name: t.Name, InputSchema: anthropic.ToolInputSchemaParam{Type: "object"}}
@@ -313,7 +315,7 @@ func convertTool(t *core.ToolDef) anthropic.ToolUnionParam {
 			schema.Properties = props
 		}
 		if req := t.InputSchema.Required; len(req) > 0 {
-			schema.Required = req
+			schema.Required = slices.Clone(req)
 		}
 		// The SDK param has fields for properties, required and type
 		// only; every other top-level keyword — additionalProperties
@@ -331,9 +333,41 @@ func convertTool(t *core.ToolDef) anthropic.ToolUnionParam {
 			}
 			schema.ExtraFields[k] = v
 		}
-		tool.InputSchema = schema
+		tool.InputSchema = inOrder(schema)
 	}
-	return anthropic.ToolUnionParam{OfTool: &tool}
+	return tool
+}
+
+// inOrder is schema with its bytes fixed. The SDK writes ExtraFields in the
+// order of a map, another one on every request, and a request that is not
+// the last one's byte for byte ends the provider's prompt caching.
+func inOrder(schema anthropic.ToolInputSchemaParam) anthropic.ToolInputSchemaParam {
+	if len(schema.ExtraFields) < 2 {
+		return schema
+	}
+	fields := schema.ExtraFields
+	bare := schema
+	bare.ExtraFields = nil
+	b, err := bare.MarshalJSON()
+	if err != nil || len(b) < 2 {
+		return schema // unreachable: it was decoded from JSON
+	}
+	end := len(b) - 1 // the closing brace; "type" is always there before it
+	b = b[:end:end]
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		if strings.ContainsAny(k, "<>&") {
+			return schema // Override would write them as \u003c, the SDK does not
+		}
+		// The SDK's own bytes of each, taken from a schema with it alone.
+		one := bare
+		one.ExtraFields = map[string]any{k: fields[k]}
+		with, err := one.MarshalJSON()
+		if err != nil || len(with) <= end {
+			return schema
+		}
+		b = append(b, with[end:len(with)-1]...)
+	}
+	return param.Override[anthropic.ToolInputSchemaParam](json.RawMessage(append(b, '}')))
 }
 
 // mapStopReason converts the wire stop_reason. raw is the vendor's

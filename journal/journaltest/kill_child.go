@@ -96,7 +96,7 @@ func (c *childRun) runOf(k journal.SessionKey) *run {
 	}
 	p := c.parent
 	c.child = &run{t: c.t, b: c.b, p: path{name: "child-child"}, open: p.open, store: p.store, ws: p.ws, clk: p.clk, hdr: *h, k: k,
-		world: enginetest.NewWorld(), ids: newBoundaryIDs(p.store, k), zombies: map[string]bool{}, answered: map[string]bool{}}
+		world: enginetest.NewWorld(), ids: newBoundaryIDs(p.store, k), zombies: map[string]bool{}, answered: map[string]bool{}, rows: map[string]uint64{}}
 	return c.child
 }
 

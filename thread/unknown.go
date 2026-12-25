@@ -31,7 +31,7 @@ type UnknownCall struct {
 	// Session is the session the call ran in: for a subagent's call, the
 	// child session. Parent is the session that started that child; zero
 	// for a call of a session that is not a child.
-	Session SessionKey `json:"session"`
+	Session SessionKey `json:"session,omitzero"`
 	Parent  SessionKey `json:"parent,omitzero"`
 	// Turn is the id of the turn the call belongs to (Session.Turn).
 	Turn string `json:"turn,omitempty"`

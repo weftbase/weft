@@ -90,7 +90,7 @@ lookup := weft.Tool("lookup_order", "Look up an order by ID.",
 
 // 1b. Tools defined outside Go source: explicit schema, raw args.
 //     weft.RawTool("parse_invoice", "…", schema, func(ctx, raw) (string, error), weft.NoApproval())
-//     A registry that changes mid-run: the loop re-fetches per step.
+//     A registry that changes mid-run: the loop re-fetches per step, a session once per wake.
 //     weft.ToolSource(func() []*weft.ToolDef { return reg.Tools() })
 
 // 1c. Delegate to another agent: a tool whose handler runs it.
@@ -404,7 +404,8 @@ dec := weft.NewOutputDecoder[Verdict]()                                 // parti
 //    is due at once; nil on ctx end).
 //    again, err := w.Wake(ctx, k[, WakeBudget]): nil = ack (missing or deleted, erased, lease held by
 //    another wake, a write fenced by another wake's claim, nothing to do); a lease lost mid-wake on its own timer, or expired on the store's clock with no other claim → ErrLeaseLost, retry;
-//    again when the budget ran out with work left, or when the wake met a life created again under the key (it
+//    again when the budget ran out with work left (also before the first step, after a slow claim: nothing written, one
+//    Warn line; bound how often you wake at once in a row, Run rests the key 1 s), or when the wake met a life created again under the key (it
 //    ended the lease it took there: requeue); reads the session after the wake only when the Storage has
 //    an OnApproval hook and the wake wrote (≤ a lease TTL; a failed read is logged, the wake's result returned); flushes the
 //    Observer (≤ a lease TTL); a Wake whose ctx ends ends its lease as Run's cut-off wake does; Wake keeps nothing

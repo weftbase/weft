@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -340,6 +341,85 @@ func TestSendAskedOfEveryWorker(t *testing.T) {
 	mustSend(t, s, "hi", given)
 	runtime.KeepAlive(w)
 	runtime.KeepAlive(w2)
+}
+
+// A value set before the first prompt was deployed, with another type than
+// the prompt declares, counts as not set for a run that waits for an
+// approval, whichever message set it: the default is used and the approved
+// call is made. With no default the run fails, as docs/prompts.md says. A
+// run that starts under the prompt with a wrong value fails, default or not.
+func TestOpenRunWithAValueOfAnotherType(t *testing.T) {
+	const optional = "---\nvalues:\n  limit: {type: string, default: few}\n---\nAt most {{.limit}}."
+	const required = "---\nvalues:\n  limit: string\n---\nAt most {{.limit}}."
+	const later = "---\nvalues:\n  limit: number\n  plan: string\n---\n{{.limit}} on {{.plan}}."
+	limit := thread.Values(vals{"limit": 50})
+	for _, c := range []struct {
+		name          string
+		earlier, own  []thread.SendOption
+		prompt        string
+		fails, starts bool
+	}{
+		{name: "an earlier message set it", earlier: []thread.SendOption{limit}, prompt: optional},
+		{name: "its own message set it", own: []thread.SendOption{limit}, prompt: optional},
+		{name: "its own message set it, required", own: []thread.SendOption{limit}, prompt: required, fails: true},
+		{name: "it starts under the prompt", own: []thread.SendOption{limit}, prompt: optional, fails: true, starts: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := thread.Memory(thread.ExternalWorkers())
+			var ran atomic.Int32
+			refund := core.Tool("refund", "Refunds.", func(context.Context, struct{}) (string, error) { ran.Add(1); return "refunded", nil }, core.RequireApproval())
+			call := func(id string) wefttest.Step { return wefttest.ToolCalls(wefttest.Call{Name: "refund", ID: id}) }
+			with := func(source string, turns ...wefttest.Step) (*thread.Worker, *wefttest.Model) {
+				m := wefttest.Script(turns...)
+				return mustWorker(t, st, mustDefineAs(t, "support", core.New(m, refund), thread.Instructions(mustPrompt(t, "support", source)))), m
+			}
+			before := mustDefineAs(t, "support", core.New(wefttest.Script(wefttest.Say("hello"), call("c1")), refund, core.Instructions("Help.")))
+			s := startAt(t, st, "s1", before)
+			approve := func(turn *thread.Turn) {
+				t.Helper()
+				res, err := restOf(t, turn)
+				if err != nil || len(res.ToolApprovals) != 1 {
+					t.Fatalf("the parked turn: %+v, %v", res, err)
+				}
+				if err := st.ToolApproval(res.ToolApprovals[0].ID).Approve(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !c.starts {
+				mustSend(t, s, "hello", c.earlier...)
+			}
+			turn := mustSend(t, s, "refund me", c.own...)
+			if !c.starts {
+				// Built after the sends: beside a Worker of a definition
+				// with no prompt a Send takes no values.
+				wakeBy(t, mustWorker(t, st, before), s)
+				approve(turn)
+			}
+			w, m := with(c.prompt, call("c2"))
+			wakeBy(t, w, s)
+			if c.fails {
+				if _, err := restOf(t, turn); !errors.Is(err, thread.ErrPrompt) || ran.Load() != 0 || len(systems(m)) != 0 {
+					t.Fatalf("Wait = %v, the refund ran %d times; want ErrPrompt and no call", err, ran.Load())
+				}
+				return
+			}
+			// A second new version, deployed while the run waits again, does
+			// not touch the text it got.
+			approve(turn)
+			w2, m2 := with(later, wefttest.Say("done"))
+			wakeBy(t, w2, s)
+			res, err := restOf(t, turn)
+			if err != nil || res.State != thread.TurnAnswered || !reflect.DeepEqual(res.Values, vals{"limit": "few"}) || ran.Load() != 2 {
+				t.Fatalf("the finished turn: %+v, %v, the refund ran %d times", res, err, ran.Load())
+			}
+			for _, got := range [][]string{systems(m), systems(m2)} {
+				if len(got) != 1 || got[0] != "At most few." {
+					t.Errorf("the model was sent %q", got)
+				}
+			}
+		})
+	}
 }
 
 // A value whose type the new version changed counts as not set: the

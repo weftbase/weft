@@ -110,11 +110,13 @@ var (
 	// ModelTimeout, or a ModelTimeout
 	// or a tool's timeout longer than the budget, or a tool's timeout
 	// plus its approval rule's bound (ApprovalRuleTimeout) longer than
-	// it. It is also a
-	// wake with work left in which no step fit the time left, its text
+	// it. It is also a wake with work left whose next step needs the
+	// whole budget or more, its text
 	// naming the step and the time it needs (a batch of Sequential calls
 	// whose sum, with the rules' bound, exceeds the budget never fits:
-	// its turn stays open until a larger budget serves it). Give the
+	// its turn stays open until a larger budget serves it). A step the
+	// budget fits, but not the time a slow claim left of it, is no error:
+	// Wake returns again. Give the
 	// wake a larger WakeBudget or shorter timeouts. It is in the
 	// ErrNotServable class.
 	ErrWakeBudgetTooSmall error = sentinel.AliasOf(engine.ErrPushConfig, "thread: the wake budget cannot fit a step").In(ErrNotServable)

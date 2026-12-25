@@ -608,7 +608,7 @@ func (in *Inbox) applied(ctx context.Context, k journal.SessionKey, kind, dedupe
 	var seq uint64
 	same := false
 	if err := in.view(ctx, k, func(v *View) error {
-		if seq = v.State.nodes[rowRecordID(dedupeKey)].seq; seq == 0 {
+		if seq = v.State.node(rowRecordID(dedupeKey)).seq; seq == 0 {
 			return nil
 		}
 		r := v.Records[seq-1]

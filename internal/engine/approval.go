@@ -186,7 +186,7 @@ func ApprovalOf(v *View, r ApprovalRef) (ApprovalInfo, bool) {
 	if ts := v.State.Steps[r.Step]; ts != nil && ts.Wait != nil && ts.Wait.Seq == rec.Seq && ts.Open() {
 		return OpenApproval(r.Session, v.State, ts), true
 	}
-	a := approvalAt(r.Session, v.Records, i, h, forkSeq(v.Header))
+	a := approvalAt(r.Session, v.Records, i, stepAfter(v.Records, i), h, forkSeq(v.Header))
 	a.Turn = turnOfModel(v.State, a.Wait.Model)
 	return a, true
 }
@@ -203,17 +203,30 @@ func forkSeq(h journal.Header) uint64 {
 // approvalAt is the approval of the wait record recs[i] of session k,
 // whose head is h, read from the records alone (scan) as they stand in
 // recs: a prefix of the records is the approval as it stood at the
-// prefix's last record. fork is the session's fork point. Its Turn is
+// prefix's last record. of are the indexes in recs of the wait's step's
+// records after it (stepAfter). fork is the session's fork point. Its Turn is
 // not set: that is the fold's.
-func approvalAt(k journal.SessionKey, recs []journal.StoredRecord, i int, h journal.WaitHead, fork uint64) ApprovalInfo {
+func approvalAt(k journal.SessionKey, recs []journal.StoredRecord, i int, of []int, h journal.WaitHead, fork uint64) ApprovalInfo {
 	rec := recs[i]
 	a := ApprovalInfo{Ref: RefOf(k, h), Wait: Wait{Seq: rec.Seq, At: rec.At, Attempt: rec.Attempt, Head: h}}
 	var p intentPayload
 	if decodeHead(rec.Payload.Inline, &p) == nil {
 		a.Wait.Model, a.Wait.Call, a.Wait.Name, a.Wait.Args = p.Model, p.Call, p.Name, p.Args
 	}
-	a.scan(recs, i, fork)
+	a.scan(recs, i, of, fork)
 	return a
+}
+
+// stepAfter is the indexes in recs of the records after recs[i] of its
+// step, in order.
+func stepAfter(recs []journal.StoredRecord, i int) []int {
+	var of []int
+	for j := i + 1; j < len(recs); j++ {
+		if recs[j].Step == recs[i].Step {
+			of = append(of, j)
+		}
+	}
+	return of
 }
 
 // ApprovalChange is one change of an approval a wake recorded
@@ -247,20 +260,34 @@ func ApprovalChanges(v *View, from, to uint64) []ApprovalChange {
 			touched[r.Step] = true
 		}
 	}
+	var waits []int
+	steps := map[string][]int{} // the records of each touched step with a wait, from its first wait on
+	for i := range recs {
+		step := recs[i].Step
+		if recs[i].Kind == journal.KindWait && touched[step] {
+			waits = append(waits, i)
+			steps[step] = append(steps[step], i)
+		} else if len(waits) > 0 && step != "" {
+			if of, ok := steps[step]; ok {
+				steps[step] = append(of, i)
+			}
+		}
+	}
 	k := journal.SessionKey{Namespace: v.Header.Namespace, ID: v.Header.ID}
 	fork := forkSeq(v.Header)
 	in := func(seq uint64) bool { return seq > from && seq <= to }
 	var out []ApprovalChange
-	for i, r := range recs {
-		if r.Kind != journal.KindWait || !touched[r.Step] {
-			continue
-		}
+	for _, i := range waits {
+		r := recs[i]
 		var h journal.WaitHead
 		if decodeHead(r.Head, &h) != nil {
 			continue
 		}
+		of := steps[r.Step]
+		past, _ := slices.BinarySearch(of, i+1)
 		at := func(seq uint64) ApprovalInfo {
-			a := approvalAt(k, recs[:seq], i, h, fork)
+			n, _ := slices.BinarySearch(of, int(seq))
+			a := approvalAt(k, recs[:seq], i, of[past:n], h, fork)
 			a.Turn = turnOfModel(v.State, a.Wait.Model)
 			return a
 		}
@@ -415,7 +442,7 @@ func bareApprover(s string) string {
 // point (0: none): as the fold does (ToolStep.evidence), an approval at
 // or below it is the origin's copy and counts toward no quorum closed
 // past it, nor toward one still open.
-func (a *ApprovalInfo) scan(recs []journal.StoredRecord, i int, fork uint64) {
+func (a *ApprovalInfo) scan(recs []journal.StoredRecord, i int, of []int, fork uint64) {
 	w := recs[i]
 	var as []Approval
 	if a.Ref.Rev > 0 && i > 0 {
@@ -427,8 +454,9 @@ func (a *ApprovalInfo) scan(recs []journal.StoredRecord, i int, fork uint64) {
 		}
 	}
 	authz := map[uint64]bool{}
-	for _, r := range recs[i+1:] {
-		if r.Step != w.Step || r.Phase != journal.PhaseIntent || r.Rev != w.Rev || (r.Kind != journal.KindTool && r.Kind != journal.KindChild) {
+	for _, j := range of {
+		r := recs[j]
+		if r.Phase != journal.PhaseIntent || r.Rev != w.Rev || (r.Kind != journal.KindTool && r.Kind != journal.KindChild) {
 			continue
 		}
 		var h journal.ToolIntentHead
@@ -439,11 +467,11 @@ func (a *ApprovalInfo) scan(recs []journal.StoredRecord, i int, fork uint64) {
 		}
 	}
 	byLast := false // closed by the call's intent: decided by the last approver counted
-	for j := i + 1; j < len(recs) && a.ClosedAt == 0; j++ {
-		r := recs[j]
-		if r.Step != w.Step {
-			continue
+	for _, j := range of {
+		if a.ClosedAt != 0 {
+			break
 		}
+		r := recs[j]
 		switch {
 		case r.Kind == journal.KindDecision:
 			var h journal.DecisionHead

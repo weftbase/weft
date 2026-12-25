@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -287,8 +289,10 @@ type Tool struct {
 // declares no timeout, or one longer than the budget, so a step could
 // never start; Wake returns it before it claims. Wake
 // also returns it, once released, from an invocation that had work left
-// and appended nothing because no step fit the time left (a timeout equal
-// to the budget never fits once any time has passed).
+// and appended nothing because its next step needs the whole budget or
+// more (a timeout equal to the budget never fits once any time has
+// passed). A step that fits the budget and not the time this invocation
+// had left is no error: Report.Again, Report.Late.
 var ErrPushConfig = sentinel.New("wake budget cannot fit a step")
 
 // ErrClaimLost is Wake's answer when another holder's live lease refused
@@ -659,8 +663,9 @@ func (w *Worker) hit(b Boundary) bool { return w.Hook != nil && w.Hook(b) }
 // read (ErrInboxNotEmpty) re-reads the inbox and plans again, so that row
 // is never left without a wake.
 //
-// A hook kill returns ErrKilled with no release. A push invocation in
-// which no step fit returns ErrPushConfig after its release.
+// A hook kill returns ErrKilled with no release. A push invocation
+// that wrote nothing since its next step needs the whole budget returns
+// ErrPushConfig after its release.
 // Any other error returns with no release. Unless it is a real conflict
 // (ErrConflict while the lease is still live: a writer bug), the
 // wake first self-fences and hands off every answer its handlers give,
@@ -677,8 +682,10 @@ func (w *Worker) hit(b Boundary) bool { return w.Hook != nil && w.Hook(b) }
 // the model, writes intents, expires a wait or ends the turn once an
 // append has come
 // since the last read, and before a model answer or a middleware park is
-// appended (readInbox), never before each dispatch, so committed sibling
-// intents still run after a mid-batch cancel.
+// appended (readInbox; while rows it read still wait, a Stat that shows no
+// newer row stands for the read). Before calls held back until then start,
+// the wake looks for a stop alone (stopWaits); calls that start together
+// with their intents all run after a cancel stored since the read before.
 func (w Worker) Wake(ctx context.Context, k journal.SessionKey) error {
 	_, err := w.WakeReport(ctx, k)
 	return err
@@ -700,15 +707,24 @@ type Report struct {
 	// do (an early wake, a turn held for another engine).
 	Wrote bool
 	// Again is set when a push wake (Budget) released with work left
-	// and appended something: the session is due again at once, for the
-	// next invocation. It is set too when the wake claimed a life created
+	// and appended something, or lost the time for its first step (Late):
+	// the session is due again at once, for the next invocation. It is set too when the wake claimed a life created
 	// again since its caller read the header (Recreated): the wake ended
 	// the lease it took on that life, whose own push may have met it, so
 	// the new life is due at once.
 	Again bool
+	// Late is set when a push wake appended nothing since the time left
+	// did not fit its next step, which the whole budget fits: the claim or
+	// the reads were slow, say. It names the step and the times. Nothing
+	// moved, so a host that wakes the session at once may find the same.
+	Late string
 	// PutOff is set when the wake released with its model call not made,
 	// since Worker.Alone refused it: the session is due at once.
 	PutOff bool
+	// Unfound is set when the wake did the work there was and failed with
+	// ErrDamaged for the store's count of unread rows alone (release): the
+	// session can still be served.
+	Unfound bool
 	// Ahead is how far past the store's clock the next wake its release
 	// set lies, from the store's time the wake last read (the claim's,
 	// or its last append's); zero when it released none ahead, or did
@@ -933,12 +949,20 @@ type wake struct {
 	// The inbox as last read (see Wake).
 	inbox        []journal.InboxRow
 	inboxStale   bool
-	inboxAppends int // appends at the last read
-	appends      int // appends made in this wake
+	inboxAppends int      // appends at the last read
+	inboxSeq     uint64   // the newest row a read has shown
+	inboxOwn     bool     // inbox is the wake's own copy, not the slice the store returned
+	consumed     []uint64 // the rows of inbox that appends since the last read consumed
+	appends      int      // appends made in this wake
+	looked       int      // appends at the last look for a stop (stopWaits)
+	stopSeen     bool     // a look found a stop, and the inbox was not read since
 	// raced is x.appends at the last growth the store refused for want
 	// of room (errRoomRace), -1 for none: the wake re-plans after one,
 	// and fails on a second with no append between.
 	raced int
+	// unfound counts the releases in a row the store refused for an unread
+	// row that no inbox read since has found (release).
+	unfound int
 
 	// answered: this wake offered a child session's answer to its parent
 	// (answerParent).
@@ -985,8 +1009,13 @@ func (x *wake) run() error {
 			x.inboxStale = true
 			continue
 		}
+		stopped := false // a stop waits: only results are stored before it
 	acts:
 		for i, a := range acts {
+			stopped = stopped || x.stopWaits(a)
+			if stopped && a.Kind != ActRecordResult {
+				continue
+			}
 			if a.Kind == ActDispatch {
 				if err := x.markStarted(acts[i:]); err != nil {
 					return err
@@ -1001,7 +1030,54 @@ func (x *wake) run() error {
 				return err
 			}
 		}
+		if stopped {
+			if err := x.takeStop(); err != nil {
+				return err
+			}
+		}
 	}
+}
+
+// stopWaits looks for a stop before a, a dispatch or a child to create,
+// when records were appended since the last look at the inbox: a cancel of
+// the open turn, or a message that interrupts it (endsOpenTurn), offered
+// since. A stop it found stays found until the inbox is read (readInbox),
+// which alone says whether it still stands. A look that fails tells of none: the append of the start itself
+// tells of a lost lease or store. Nor does the wake look while a call
+// whose started mark is stored has not been dispatched: if it ended
+// before that, the call would be unknown.
+func (x *wake) stopWaits(a Action) bool {
+	if a.Kind != ActDispatch && a.Kind != ActChild || x.appends == x.inboxAppends || x.appends == x.looked {
+		return false
+	}
+	if x.stopSeen {
+		return true
+	}
+	for step, l := range x.exec.Local {
+		if ts := x.st.Steps[step]; l.Phase == LocalFresh && ts != nil && ts.Current().Started {
+			return false
+		}
+	}
+	if stop, err := x.endsOpenTurn(); err == nil && stop {
+		x.stopSeen = true
+		return true
+	}
+	x.looked = x.appends
+	return false
+}
+
+// takeStop has the inbox read again, to apply the stop stopWaits found,
+// once the calls of this wake that run have ended and their results are
+// stored.
+func (x *wake) takeStop() error {
+	for _, l := range x.exec.Local {
+		if l.Phase == LocalRunning {
+			_, err := x.do(Action{Kind: ActWait})
+			return err
+		}
+	}
+	x.inboxStale = true
+	return nil
 }
 
 // errRoomRace wraps a segment_records refusal of an append (nothing
@@ -1015,8 +1091,10 @@ var errRoomRace = errors.New("the store refused the append for want of room")
 
 // ownState gives the wake's copy of the session's state what only a wake
 // knows: the tools' result caps and, for a signed-only session, which
-// grants a signed decision stands behind.
+// grants a signed decision stands behind. Nobody clones that copy, so a
+// step it copied stays its own over its appends (State.ownStep).
 func (x *wake) ownState() {
+	x.st.owned = map[string]bool{}
 	x.st.capOf = x.w.ResultCap
 	if x.signedOnly {
 		x.st.vouches = x.vouched
@@ -1044,14 +1122,78 @@ func (x *wake) refold() error {
 // landed while the model or a handler ran hold room (held), and a check
 // that counts them refuses the growth cleanly where the store would
 // refuse the append (journal.CheckBatchRoom).
+//
+// While rows it read are left, it does not read them again after each one
+// it takes, which would cost the square of their number: when Stat shows
+// that nothing but its own appends happened since (onlyMine), those rows are
+// the inbox: only an append consumes a row, and only an erase, or a delete,
+// changes one.
 func (x *wake) readInbox() error {
-	in, err := x.w.Store.Inbox(x.ctx, x.k, 0)
-	if err != nil {
-		return x.lease.fenced(err)
+	if x.exec.rows == nil {
+		x.exec.rows = &rowCache{}
 	}
-	x.inbox, x.inboxStale, x.inboxAppends = in, false, x.appends
+	left := x.inbox
+	for _, seq := range x.consumed {
+		x.exec.rows.consumed(seq)
+		i := 0
+		for i < len(left) && left[i].Seq != seq {
+			i++
+		}
+		switch {
+		case i == 0 && len(left) > 0:
+			left = left[1:]
+		case i < len(left):
+			if !x.inboxOwn {
+				left, x.inboxOwn = slices.Clone(left), true
+			}
+			left = slices.Delete(left, i, i+1)
+		}
+	}
+	same := false
+	if len(left) > 0 {
+		stat, err := x.w.Store.Stat(x.ctx, x.k)
+		if err != nil {
+			return x.lease.fenced(err)
+		}
+		same = x.onlyMine(stat)
+	}
+	if !same {
+		in, err := x.w.Store.Inbox(x.ctx, x.k, 0)
+		if err != nil {
+			return x.lease.fenced(err)
+		}
+		x.exec.rows.read(left, in)
+		left, x.inboxOwn = in, false
+		for i := range in {
+			x.inboxSeq = max(x.inboxSeq, in[i].Seq)
+		}
+	}
+	x.inbox, x.consumed, x.inboxStale, x.inboxAppends = left, nil, false, x.appends
+	x.stopSeen = false
+	if len(left) > 0 {
+		x.unfound = 0
+	}
 	return nil
 }
+
+// onlyMine reports that stat shows the life of the session this wake
+// claimed, its journal at the wake's last append, and no inbox row newer
+// than those the wake has read. A row a read left out (a store whose reads
+// lag) is newer than those, so the inbox is read again. It is also read
+// again before each plan when the newest row was consumed before this wake:
+// nothing tells that row from one left out, which may be a cancel.
+func (x *wake) onlyMine(stat journal.Stat) bool {
+	return stat.Incarnation == x.life && stat.Status == journal.StatusOpen && stat.HeadSeq == x.after && stat.InboxSeq == x.inboxSeq
+}
+
+// maxUnfound is how many releases in a row the store may refuse for an unread
+// row the inbox does not hold. Only the lease's holder consumes a row, so one
+// is a contradiction already. The wake looks again after unfoundPause, then
+// after twice that, before it says so: a store whose reads lag shows the row.
+const (
+	maxUnfound   = 4
+	unfoundPause = 25 * time.Millisecond
+)
 
 // decides reports a plan that starts new work, closes a wait on time or
 // ends the turn: a model call, an intent batch, a reconcile ask, an expiry
@@ -1082,7 +1224,7 @@ func (x *wake) do(a Action) (released bool, err error) {
 		x.complete(c)
 		return false, nil
 	case ActRelease:
-		return x.release(a.Unfit)
+		return x.release(a)
 	case ActYield:
 		return true, x.yield()
 	case ActAdopt:
@@ -1160,7 +1302,7 @@ func (x *wake) callModelAlone() (released bool, err error) {
 		return false, x.callModel()
 	}
 	x.rep.PutOff = true
-	released, err = x.release("")
+	released, err = x.release(Action{})
 	x.rep.PutOff = released
 	return released, err
 }
@@ -1169,12 +1311,17 @@ func (x *wake) callModelAlone() (released bool, err error) {
 // wait's deadline from its stored At when idle (an early wake that wrote
 // nothing re-arms it here), else now (the push budget stopped it
 // with work left). A row that landed since the last inbox read refuses it; the wake
-// reads the inbox and plans again. A push invocation that releases with
-// work left having appended nothing returns ErrPushConfig once released:
-// no step fit the time left, and the next invocation would fare no
-// better, so the host is told rather than woken forever for nothing.
-// unfit names the step that did not fit and what it needs.
-func (x *wake) release(unfit string) (bool, error) {
+// reads the inbox and plans again. Refused maxUnfound times in a row with
+// no row to be found, the store's count of unread rows is wrong and no release
+// can succeed: ErrDamaged. A push invocation that releases with
+// work left having appended nothing, its next step needing the whole
+// budget or more, returns ErrPushConfig once released: no invocation can
+// start that step, so the host is told rather than woken forever for
+// nothing. One whose next step fits the budget lost the time on its way
+// there and reports it (Report.Late); one that waits for a landing moment
+// has its wake ahead and is due then.
+// a names the step that did not fit and the time it needs (Unfit, Need).
+func (x *wake) release(a Action) (bool, error) {
 	if x.w.hit(Boundary{Kind: BReleaseBefore}) {
 		return false, ErrKilled
 	}
@@ -1184,7 +1331,18 @@ func (x *wake) release(unfit string) (bool, error) {
 	next := x.nextWake()
 	err := x.lease.release(next)
 	if errors.Is(err, journal.ErrInboxNotEmpty) {
-		x.inboxStale = true
+		x.unfound++
+		if x.unfound >= maxUnfound {
+			x.rep.Unfound = true
+			return false, fmt.Errorf("%w: the store counts an unread inbox row, and the inbox holds none", ErrDamaged)
+		}
+		if x.unfound > 1 {
+			select { // the store's time, not the lease clock's
+			case <-time.After(unfoundPause << (x.unfound - 2)):
+			case <-x.ctx.Done():
+			}
+		}
+		x.inbox, x.exec.rows, x.inboxStale = nil, nil, true // a row it does not know: read them all
 		return false, nil
 	}
 	if err != nil {
@@ -1195,10 +1353,15 @@ func (x *wake) release(unfit string) (bool, error) {
 		return false, ErrKilled
 	}
 	if p := x.exec.Push; p != nil && !idle(x.st) && !x.rep.PutOff {
-		if x.appends == 0 {
-			return true, fmt.Errorf("%w: no step fits the budget: %s, %v left of %v when the invocation planned", ErrPushConfig, unfit, p.Remaining, x.w.Budget)
+		switch {
+		case x.appends > 0:
+			x.rep.Again = true
+		case a.Need >= x.w.Budget:
+			return true, fmt.Errorf("%w: no step fits the budget: %s, %v left of %v when the invocation planned", ErrPushConfig, a.Unfit, p.Remaining, x.w.Budget)
+		case x.rep.Ahead == 0:
+			x.rep.Again = true
+			x.rep.Late = fmt.Sprintf("%s, %v left of %v when the invocation planned", cmp.Or(a.Unfit, "the next step did not fit"), p.Remaining, x.w.Budget)
 		}
-		x.rep.Again = true
 	}
 	return true, nil
 }
@@ -1371,7 +1534,7 @@ func (x *wake) append(b journal.Batch, step string) error {
 	if seqs[0] != x.after+1 {
 		return fmt.Errorf("append gave seq %d after %d", seqs[0], x.after)
 	}
-	x.setAt(seqs[0], seqs[len(seqs)-1], at)
+	x.setAt(b.Records, seqs[0], seqs[len(seqs)-1], at)
 	x.observe(b.Records, seqs, at)
 	x.after = seqs[len(seqs)-1]
 	x.appends++
@@ -1380,7 +1543,7 @@ func (x *wake) append(b journal.Batch, step string) error {
 	x.tellLeftOut(b.Records)
 	x.tellPromptFailed(b.Records)
 	if len(b.Consume) > 0 {
-		x.inboxStale = true
+		x.consumed, x.inboxStale = append(x.consumed, b.Consume...), true
 	}
 	return nil
 }
@@ -1456,11 +1619,17 @@ func (x *wake) freezeDeadlines(recs []journal.Record) error {
 	return nil
 }
 
-// setAt gives the records with seqs from..to the store-set At of their
-// batch, where the fold keeps it: intents, waits and grants.
-func (x *wake) setAt(from, to uint64, at time.Time) {
+// setAt gives recs, a batch just appended at seqs from..to, the store-set
+// At of the batch, where the fold keeps it: intents, waits and grants. The
+// step of such an intent or wait is x.st's own since it was folded in
+// (State.step).
+func (x *wake) setAt(recs []journal.Record, from, to uint64, at time.Time) {
 	in := func(seq uint64) bool { return seq >= from && seq <= to }
-	for _, ts := range x.st.Steps {
+	for _, r := range recs {
+		ts := x.st.Steps[r.Step]
+		if ts == nil || r.Kind != journal.KindWait && r.Phase != journal.PhaseIntent {
+			continue
+		}
 		if ts.Wait != nil && in(ts.Wait.Seq) {
 			ts.Wait.At = at
 		}

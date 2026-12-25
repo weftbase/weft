@@ -193,6 +193,7 @@ type model struct {
 	reasoningBack bool
 	// maxTokensOld: the server knows the output limit as max_tokens.
 	maxTokensOld bool
+	tools        adapterkit.ToolCache[openai.ChatCompletionToolParam]
 }
 
 // requestOptions builds the per-request options: the wire capture (raw

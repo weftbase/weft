@@ -294,11 +294,14 @@ func WakeBudget(d time.Duration) WakeOption {
 //   - the session created again under its key since the wake read its
 //     header: nothing written, the lease it took ended, and again true.
 //
-// again is true when a WakeBudget ran out with work left and the wake
-// wrote something, and when the wake met a life created again under
+// again is true when a WakeBudget ran out with work left, and when the wake met a life created again under
 // its key (that life's own push may have found this wake's lease and
 // been acknowledged): wake the key again at once (a queue re-enqueues
-// it).
+// it). A wake whose budget went before its first step (a slow claim)
+// wrote nothing and says again too, with a warning logged. Wake cannot
+// tell a slow moment from a store that is always that slow, or a budget
+// with too little to spare: a host that wakes a key again at once bounds
+// how often it does so in a row, or waits in between, as Run does.
 //
 // A wake that lost its lease mid-wake on its own timer (it could not
 // renew within 0.9 of the lease TTL, so it stopped writing), or on the
@@ -411,6 +414,9 @@ func (w *Worker) pass(ctx context.Context, key SessionKey, wc wakeConfig, onlyDu
 	rep, err := c.run(rctx)
 	ran = true
 	p.report = rep
+	if rep.Late != "" {
+		w.logger().Warn("thread: the wake had no time left for a step and wrote nothing", "session", key.String(), "why", rep.Late)
+	}
 	p.after = func(ctx context.Context) {
 		func() {
 			defer done() // the records flush waits for count on their own
@@ -711,15 +717,20 @@ const (
 // claimed, wrote nothing and released with its next wake ahead of the
 // store's clock, until that wake time, counted from the wake's start
 // (so never past it on the store's clock, the clocks running at one
-// rate), and for at most the sweep maximum (a second). An
-// offered row wakes a key at once unless it is refused. A key is
+// rate), and for at most the sweep maximum (a second); its wake had no
+// time left for a step under the WakeBudget and wrote nothing, for that
+// maximum. An
+// offered row wakes a key at once unless it is refused (but see serves). A key is
 // forgotten once its time has passed and it is touched (a refusal is
 // kept until its next wake settles, to log each life once), and once a
 // sweep no longer lists it.
 type quietKey struct {
 	until   time.Time
 	refused bool
-	gen     string
+	// serves: refused for its count of unread rows alone
+	// (engine.Report.Unfound), so an offered row wakes it.
+	serves bool
+	gen    string
 }
 
 func newWorkerRun(w *Worker, ctx context.Context, cfg runConfig) *workerRun {
@@ -851,7 +862,7 @@ func (r *workerRun) sweep(ctx context.Context) error {
 }
 
 // offered queues k, a session a row was offered to through the Storage,
-// unless k is refused as not servable.
+// unless k is refused as not servable (quietKey.serves aside).
 func (r *workerRun) offered(k SessionKey) {
 	now := r.w.st.localClock().Now()
 	r.mu.Lock()
@@ -870,7 +881,7 @@ func (r *workerRun) wakeable(k SessionKey, now time.Time, offered bool) bool {
 	switch {
 	case !ok:
 		return true
-	case now.Before(q.until) && (q.refused || !offered):
+	case now.Before(q.until) && (!offered || q.refused && !q.serves):
 		return false
 	case !q.refused:
 		delete(r.quiet, k)
@@ -1042,13 +1053,17 @@ func (r *workerRun) settled(k SessionKey, started, now time.Time, p passed, err 
 	last := r.quiet[k]
 	switch {
 	case refused:
-		r.quiet[k] = quietKey{until: now.Add(r.w.st.ttl), refused: true, gen: p.gen}
+		r.quiet[k] = quietKey{until: now.Add(r.w.st.ttl), refused: true, serves: p.report.Unfound, gen: p.gen}
 	case failed && !errors.Is(err, ErrLeaseLost): // a lost lease rests by itself: k is not due before it lapsed
 		r.quiet[k] = quietKey{until: now.Add(r.w.st.ttl)}
 	case p.report.PutOff:
 		// Woken when its turn in the lane comes; until then a sweep looks
 		// once per lease TTL for a row another process offered (a cancel).
 		r.quiet[k] = quietKey{until: now.Add(r.w.st.ttl)}
+	case p.report.Late != "":
+		// Again at once, a wake that finds the store slow each time, or a
+		// budget with too little to spare, would spin.
+		r.quiet[k] = quietKey{until: now.Add(defaultSweepMax)}
 	case err == nil && p.report.Claimed && !p.report.Wrote && p.report.Ahead > 0:
 		r.quiet[k] = quietKey{until: started.Add(min(p.report.Ahead, defaultSweepMax))}
 	default:
@@ -1067,7 +1082,7 @@ func (r *workerRun) settled(k SessionKey, started, now time.Time, p passed, err 
 		r.suspects = slices.Delete(r.suspects, i, i+1)
 	}
 	r.nextSuspect()
-	if !refused && (p.report.Again || st == keyAgain) {
+	if (!refused || p.report.Unfound) && (p.report.Again && p.report.Late == "" || st == keyAgain) {
 		r.add(k)
 	}
 	r.update()

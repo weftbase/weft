@@ -27,13 +27,8 @@ type benchIn struct {
 	List  []benchInner `json:"list,omitempty"`
 }
 
-// BenchmarkConvertTool measures what the per-request conversion the
-// 2026-09-18 cache deletion rode on costs, against the network round
-// trip every request also pays: single-digit microseconds.
-// The cache it replaced was a sync.Map keyed by *ToolDef pointer and
-// never evicted — an unbounded leak for a ToolSource that
-// rebuilds its snapshot per step, the exact scenario ToolSource exists
-// for (ADR 0013's amendment).
+// BenchmarkConvertTool measures one tool's conversion, which a Model pays
+// for a tool its last request did not have (adapterkit.ToolCache, ADR 0013).
 func BenchmarkConvertTool(b *testing.B) {
 	def := core.Tool("bench", "", func(_ context.Context, _ benchIn) (string, error) {
 		return "", nil

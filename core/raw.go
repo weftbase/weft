@@ -242,7 +242,7 @@ func (r *recorder) emitRaw(ctx context.Context, step int, attempt, cut int64, bo
 	if cut > 0 {
 		attrs = append(attrs, attrTruncatedBytes.Int64(cut))
 	}
-	r.emitRecord(ctx, step, eventNameRaw, body, attrs)
+	r.emitRecord(ctx, step, eventNameRaw, string(body), attrs)
 }
 
 // buildRaw shapes a reported pair into the record's body: the

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/weftbase/weft/journal"
@@ -210,12 +211,27 @@ const viaToolChanged = "tool_changed"
 func ApprovalsOf(h journal.Header, recs []journal.StoredRecord) map[uint64]ApprovalInfo {
 	k := journal.SessionKey{Namespace: h.Namespace, ID: h.ID}
 	out := map[uint64]ApprovalInfo{}
-	for i, r := range recs {
-		var wh journal.WaitHead
-		if r.Kind != journal.KindWait || decodeHead(r.Head, &wh) != nil {
+	steps := map[string][]int{} // the records of each step with a wait, from its first wait on
+	var waits []int
+	for i := range recs {
+		wait := recs[i].Kind == journal.KindWait
+		if wait {
+			waits = append(waits, i)
+		} else if len(waits) == 0 {
 			continue
 		}
-		out[r.Seq] = approvalAt(k, recs, i, wh, forkSeq(h))
+		if of, ok := steps[recs[i].Step]; ok || wait {
+			steps[recs[i].Step] = append(of, i)
+		}
+	}
+	for _, i := range waits {
+		var wh journal.WaitHead
+		if decodeHead(recs[i].Head, &wh) != nil {
+			continue
+		}
+		of := steps[recs[i].Step]
+		past, _ := slices.BinarySearch(of, i+1)
+		out[recs[i].Seq] = approvalAt(k, recs, i, of[past:], wh, forkSeq(h))
 	}
 	return out
 }

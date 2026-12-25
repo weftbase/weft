@@ -231,12 +231,12 @@ func duplicateOffer(t *testing.T, b backend) {
 	dup := func(r *run) {
 		r.t.Helper()
 		_, row, err := engine.Inbox{Store: r.store}.Send(ctx, r.k, user, "msg1", core.User("refund order 7"))
-		if err != nil || row.Seq != 1 {
+		if err != nil || !r.sameRow("msg1", row) {
 			r.violate("re-offer msg1: row %d, %v", row.Seq, err)
 		}
 		if r.wait != nil {
 			row, err := engine.Inbox{Store: r.store}.Decide(ctx, r.k, user, "d1", engine.DecisionFor(r.wait, engine.OutcomeApprove), sk)
-			if err != nil || row.Seq != 2 {
+			if err != nil || !r.sameRow("d1", row) {
 				r.violate("re-offer d1: row %d, %v", row.Seq, err)
 			}
 		}

@@ -909,7 +909,7 @@ transaction.
 | Method | Contract, in short |
 |---|---|
 | `Create(header)` | Validates and stores the header; `(namespace, id)` taken is `ErrExists`. |
-| `Import(export)` | Creates a session from an export, keeping `seq`, `epoch`, `at`, `prev` and bytes exactly, with the export's reserve and open turn; checks format first, then canonical form, dense seq, unique ids, non-decreasing epochs, the chain and the caps (the reserve beside the records within `MaxSegmentRecords`, the open turn id within `MaxOfferFieldBytes`). All or nothing. |
+| `Import(export)` | Creates a session from an export, keeping `seq`, `epoch`, `at`, `prev` and bytes exactly, with the export's reserve and open turn; checks format first, then canonical form, dense seq, unique ids, non-decreasing epochs, the chain (which cannot show a change of the last record, §14) and the caps (the reserve beside the records within `MaxSegmentRecords`, the open turn id within `MaxOfferFieldBytes`). All or nothing. |
 | `Stat(session)` | Head seq and hash, epoch, `gen`, `min_reader`, status (`open`, `erased`), holder, lease expiry, wake time, reserve, open turn, incarnation, inbox seq. The incarnation names one life of the key and is opaque, a value readers only compare. Its contract (conformance row `incarnation`): non-empty; new at every Create and Import whatever `gen` the header names, and never one the key had before, so a delete and re-import of other payload bytes is told apart; the same for that life through Offer, Claim, Renew, Append, Release and Erase, from every handle and process on the store; equal on `Stat` and on a claimed lease; revealing nothing of the lease token (it contains neither the token nor the session's nonce). A store that keeps the session's nonce (minted at Create and at Import) meets it with `journal.IncarnationOf`, as memstore and sqlitestore do; a store with its own id for a life may use that. The inbox seq is the newest inbox row's seq, so two offers in one millisecond differ. Both are store state, not stored bytes: no envelope, header or export field. |
 | `Read(session, after, limit)` | Records in seq order, envelopes exactly as stored. |
 | `Claim`, `Renew`, `Append`, `Release` | §11. |
@@ -943,6 +943,14 @@ and the open turn but not the
 inbox, the lease or the wake: an imported session is released, with no wake
 and an empty inbox. An export that ends in an erasure record imports
 erased.
+
+The export does not name its head (no head seq, no head hash). `Import`
+checks each record's envelope through the next record's `prev`, so a
+changed envelope of the last record, and whole records missing at the end,
+are not found; nor is a changed payload (§8), and `min_reader`, `reserve`
+and `open_turn` are taken as given. A host that needs to know keeps a
+checksum of the file beside it, or the head seq and hash (`Stat`), which
+cover no payload.
 
 ## 15. Errors
 

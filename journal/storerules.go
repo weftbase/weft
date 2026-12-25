@@ -220,12 +220,11 @@ func FromMS(v int64) time.Time {
 // bytes hb: its key and format always (0 when hb names none), its header
 // only when it is readable (DecodeStoredHeader).
 func ListEntryOf(k SessionKey, hb []byte) ListEntry {
-	e := ListEntry{Key: k}
-	e.Format, _ = headerFormat(hb)
 	if h, err := DecodeStoredHeader(hb); err == nil {
-		e.Header = &h
+		return ListEntry{Key: k, Format: h.Format, Header: &h}
 	}
-	return e
+	f, _ := headerFormat(hb)
+	return ListEntry{Key: k, Format: f}
 }
 
 // PrepareBatch applies Append's checks of the records alone, before the

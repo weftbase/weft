@@ -72,7 +72,9 @@ A session does not come back. When an MCP server restarts, or its
 connection is lost, every tool imported over that session fails from
 then on, and weft does not reconnect: the session is yours. Keep a small
 type that opens a new session, lists the tools again and serves the last
-list through `weft.ToolSource`, which the loop reads at every step:
+list through `weft.ToolSource`, which the loop reads at every step. A
+session reads it once per wake: one that is running when the server
+restarts gets the new tools at its next wake.
 
 ```go
 type remote struct {

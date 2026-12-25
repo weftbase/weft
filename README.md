@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/weftbase/weft/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/weftbase/weft/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/weftbase/weft.svg)](https://pkg.go.dev/github.com/weftbase/weft)
-[![Version](https://img.shields.io/badge/version-v0.29.0-orange)](https://github.com/weftbase/weft/releases/tag/v0.29.0)
+[![Version](https://img.shields.io/badge/version-v0.29.1-orange)](https://github.com/weftbase/weft/releases/tag/v0.29.1)
 
 A Go framework for AI agents: a small, stdlib-style agent loop, durable
 sessions with human approvals, MCP, and OpenTelemetry tracing built in.
@@ -39,7 +39,7 @@ Concurrency is the point, not a feature: a step's tools fan out over
 goroutines, parallelism is a one-line dial, and tool failures never cancel
 their siblings.
 
-> **Status:** v0.29.0 — experimental, pre-1.0, released as one module
+> **Status:** v0.29.1 — experimental, pre-1.0, released as one module
 > (plus `core`; see [Releases](https://github.com/weftbase/weft/releases)
 > and `CHANGELOG.md`). The core's three load-bearing contracts — message
 > model, error model, tool contract — are implemented and tested, and

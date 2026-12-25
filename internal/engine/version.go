@@ -411,14 +411,18 @@ func (x *wake) closeTurn(adopt *journal.TurnAdoptHead, payload []byte, prompt *j
 // adoptRecord is a's adopt record. With Text it stores the instructions
 // made for the turn from the values set when it started, its own
 // message's among them, and moves the turn to the worker's stamp under
-// that prompt; why is the reason they could not be made or stored.
+// that prompt; why is the reason they could not be made or stored. The
+// message is older than the prompt, so a value of it with another type
+// counts as one of every earlier message does (overlay), and fails no run
+// that waits for an approval. Values over the cap fail it: no value may
+// hide that the message set another.
 func (x *wake) adoptRecord(a Action) (r journal.Record, why, err error) {
 	if !a.Text {
 		r, err = x.randomRecord(journal.KindTurn, journal.PhaseAdopt, "", 0, true, *a.Adopt, []byte(`{}`))
 		return r, nil, err
 	}
 	t := x.st.Turn()
-	made, _, why := x.makePrompt([]byte(`{}`), x.st.sets[t.Start], x.st.parentOf(t.Start))
+	made, _, why := x.makePrompt([]byte(`{}`), x.st.sets[t.Start], x.st.parentOf(t.Start), true)
 	if why == nil {
 		head := *a.Adopt
 		head.Prompt, head.To = made.ref, x.stamp(made.ref)

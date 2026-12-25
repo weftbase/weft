@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/weftbase/weft/core"
@@ -88,5 +89,23 @@ func TestDiffAndApply(t *testing.T) {
 	signed := core.Message{Role: core.RoleAssistant, Content: []core.Part{core.ReasoningPart{Text: "r", Signature: "s"}, core.TextPart{Text: "t"}}}
 	if got := StripSigned(signed); len(got.Content) != 1 || len(signed.Content) != 2 {
 		t.Fatalf("stripped %+v", got)
+	}
+}
+
+// TestViewCapsAResult: a result over the cap is cut at the same rune, and
+// reads the same, as a conversion of the whole text gives.
+func TestViewCapsAResult(t *testing.T) {
+	for _, unit := range []string{"a", "é", "🙂", "\xff", "\xe2\x82", "a\xf0"} {
+		for _, n := range []int{0, 1, ToolResultCap/2 - 1, ToolResultCap / 2, ToolResultCap - 1, ToolResultCap, ToolResultCap + 1, 3 * ToolResultCap} {
+			text := strings.Repeat(unit, n)
+			want := text
+			if r := []rune(text); len(r) > ToolResultCap {
+				want = string(r[:ToolResultCap]) + "…[truncated]"
+			}
+			msgs, _ := View([]core.Message{{Role: core.RoleTool, Content: []core.Part{core.ToolResultPart{CallID: "c", Content: text}}}})
+			if got := msgs[0].Content[0].(core.ToolResultPart).Content; got != want {
+				t.Errorf("%d times %q: %d bytes, want %d", n, unit, len(got), len(want))
+			}
+		}
 	}
 }

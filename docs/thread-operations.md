@@ -194,6 +194,16 @@ canonical export form ([journal-format.md](journal-format.md)): its
 header and every record as stored, erasure marks included.
 `st.Import(ctx, r)` stores it whole in a Storage and returns its key
 (the same head hash; a key the Storage holds already is `ErrExists`).
+`Import` finds a file that ends in the middle of a line, and a record that
+is missing, moved or has a changed envelope when another record follows it:
+each record holds the hash of the one before. It does not find a changed
+envelope of the last record, whole records missing at the end, or a changed
+payload, since the export holds nothing to compare them with. To be sure
+that a file is complete and unchanged, store a checksum of it when `Export`
+returns, somewhere else than the file, and compare it before `Import`. A
+host with the `journal.Store` at hand can keep the head seq and hash of its
+`Stat` instead and compare them after the import; they do not cover
+payloads.
 Running the imported session needs the keys it was created under. A
 session exported with work left is left due: a turn open (running, or
 waiting on an approval or a child), a message queued, an `Async` subagent
@@ -289,7 +299,8 @@ contexts with `ErrLeaseLost`, writes nothing more, returns that error
 (`Worker.Wake` passes it on: retry), and the next wake recovers. A host
 that was suspended may learn it from the store instead, whose clock went
 on: its write is refused, and `Wake` returns `ErrLeaseLost` too unless
-another wake has claimed the session. Choosing a TTL:
+another wake has claimed the session. (A wake that stopped on its own
+timer does not look: it returns `ErrLeaseLost` in any case.) Choosing a TTL:
 
 - A writer that dies holding the lease leaves the session idle until
   the lease lapses: the TTL is the worst-case takeover delay. A wake
@@ -499,7 +510,8 @@ for _, k := range keys {
   wake itself consumed, or a session another Worker served or holds,
   costs one Stat and no claim. Only `Run` keeps keys out of its sweeps: a
   wake that claimed a session and wrote nothing rests it until the wake
-  time its release set, for at most 1 s; one that failed, for a lease
+  time its release set, for at most 1 s; one that had no time left for a
+  step under a `WakeBudget`, for 1 s; one that failed, for a lease
   TTL. It runs at most `Concurrency` wakes at once (default 64). When
   `ctx` ends it stops claiming, lets the running wakes finish for
   `ShutdownGrace` (default 30 s, on the Storage's clock; Kubernetes kills
@@ -511,7 +523,12 @@ for _, k := range keys {
   tool handlers, offers their answers and ends its lease (each store
   call within 5 s: a release, or a 1 ms renew while rows are unread),
   so the session is due at once for the next Worker instead of after
-  the lease TTL. `Run` returns nil. A second `Run` of one Worker at a time
+  the lease TTL. A cut-off wake renews its lease no more: a handler that
+  ignores its canceled context for longer than the lease TTL can still
+  run when the next Worker takes the session, and a call of an
+  `Idempotent` or `IdempotentByKey` tool then runs twice at the same time
+  ([limits L5](limits.md#l5-a-handler-that-ignores-its-context-can-land-after-reconciles-window)).
+  `Run` returns nil. A second `Run` of one Worker at a time
   fails with `ErrBadInput`, and so does a `WakeBudget` when a definition
   the Worker serves (a subagent's included) sets no `ModelTimeout` from
   1 ns to the budget.
@@ -525,14 +542,22 @@ for _, k := range keys {
   | a session missing (never started, or deleted) | nil; nothing written |
   | an erased session | nil; nothing written |
   | the lease held by another wake | nil; its claim fails, nothing written |
-  | a write fenced mid-wake (the store let another wake claim the lease) | nil; what it wrote before stays, the other wake goes on |
-  | its own lease lost mid-wake (no renewal within 0.9 × `LeaseTTL`, or expired on the store's clock) and claimed by no other wake | an error wrapping `ErrLeaseLost`: retry once the lease lapses |
+  | a write fenced mid-wake (the store let another wake claim the lease, and this wake's local timer had not run out) | nil; what it wrote before stays, the other wake goes on |
+  | its own lease lost mid-wake on its local timer (no renewal within 0.9 × `LeaseTTL`), also when another wake has claimed the session since | an error wrapping `ErrLeaseLost`: retry once the lease lapses (a retry that finds the work done, or another wake at it, returns nil) |
+  | its own lease expired on the store's clock mid-wake and claimed by no other wake | an error wrapping `ErrLeaseLost`: the same |
   | the session created again under its key since the header read | nil, `again` true; the lease it took is ended, the session stays due |
   | nothing to do, or the work done | nil |
 
   `again` is true when a `WakeBudget` ran out with work left, and when
   the wake met a life created again under its key (that life's own
-  push may have found the lease this wake held): requeue the key. Once the lease is released, `Wake` calls `OnApproval`
+  push may have found the lease this wake held): requeue the key. A wake
+  that lost its budget before its first step (a slow claim, a busy
+  database) wrote nothing and says `again` too, with one Warn line that
+  names the step and the times. `Wake` cannot tell a slow moment from a
+  store that is always this slow, or a budget with too little to spare: a
+  host that wakes a key again at once would then go round for as long as
+  that lasts, so limit how often it does so in a row, or wait in between
+  (`Run` rests the key for 1 s). Once the lease is released, `Wake` calls `OnApproval`
   for each approval change the wake wrote and waits for the wake's
   records to reach the log provider, for at most a lease TTL. It reads
   the session back for that only when the Storage has an `OnApproval`
@@ -626,6 +651,10 @@ stays now, so `Due` lists the session again, and `Wake` returns
   is not servable. A step starts only if its timeout fits the budget
   that is left. A parallel batch is one step, timed as
   `core.Parallelism` and `core.Sequential` dispatch its calls.
+- Keep the budget above the largest step by more than a slow claim takes.
+  A step that fits the budget, but not the time a slow claim left of it,
+  is no error: the wake says `again`. `ErrWakeBudgetTooSmall` means that
+  the step needs the whole budget or more, whatever the wake's luck.
 - A running step is never interrupted: its tools finish and are
   recorded.
 - An automatic compaction (its hooks, every summarizer it asks) gets the
@@ -898,6 +927,11 @@ parent's cancel forwarded to its child are all inbox rows. A wake waits
 for its running handlers and reads the inbox again only before its next
 plan, so the cancel is judged after the handlers returned: each
 finishes, or reaches its own deadline, and its real result is recorded.
+No call starts after that: one held back behind them (`Parallelism`,
+`weft.Sequential`, `MaxSubagents`) ends `canceled` and never runs. Calls
+that start together start after one read of the inbox, made before their
+approval rules are asked and their intents are written, so a cancel stored
+after it stops none of them.
 A handler's context ends only at its deadline, a lost lease or `Close`
 (its shutdown cause): bound a handler that may hang with `weft.Timeout`, or
 the turn's cancel waits for it.
@@ -1067,6 +1101,24 @@ returned, over a channel you trust. An edit closes the approval
 (`edited`) and opens a new one over the corrected arguments, its editor
 counted as the first approver.
 
+**Messages while an approval waits.** An answer to an approval is applied
+before a waiting message, whichever was sent first, and no message
+answers or changes an approval. A `BusySteer` message or a `turn.Steer` joins
+the open turn, and the model reads it at its next call, which is after
+the approved call ran; a queued message starts a turn of its own later.
+So when a customer writes "make it 40" while a person looks at a payment
+of 50, a yes pays 50. A host has two ways to avoid it:
+
+- Read what came in just before you send the yes, and show it to the
+  approver. `s.Queue(ctx)` lists the messages no turn has taken yet, a
+  `BusySteer` one only until a wake takes it. After that a steer is in
+  the turn: `s.Messages(ctx)` ends with it, and `s.Entries(ctx)` has it as
+  a `thread.KindSteer` entry. A `turn.Steer` that no wake has taken yet is in
+  neither. A message can still come in between the read and the yes.
+- Send the customer's change with `thread.BusyInterrupt`. It cancels the
+  turn with its open approvals, also when a yes waits beside it unapplied,
+  and the message runs next. A call that already runs finishes.
+
 **Edits are checked.** The waking worker checks an edit's arguments
 against the tool's input as the wake runs the tool (its typed input
 under the agent's `StrictInput`; a `RawTool` and an MCP tool take any
@@ -1076,7 +1128,10 @@ it open, the model never sees them, and a later valid answer closes it.
 With `WaitApplied` the edit returns an error matching
 `weft.ErrInvalidDecision` and `ErrBadInput` that names the tool; the
 cause is in the worker's log (one Warn line through the agent's
-`Logger`), not in the error, as the records keep no cause. A tool the
+`Logger`), not in the error, as the records keep no cause; under
+`weft.Content(false)` the line has the cause's length and code
+(`err_bytes`, `code`), since its text can quote the arguments. An input
+type whose own decoder panics on the arguments does not take them. A tool the
 wake no longer has is not checked. A child session's tools are checked
 the same way.
 
@@ -1977,9 +2032,9 @@ intent when it was written:
   stored text the model reads ends "a person must decide": that person
   closes the call as described below, "When a payment's outcome is
   unknown". Only a call with
-  a started mark and no result settles `unknown`; a crash between the
-  mark's commit and the handler's start is the one case where such a
-  call did not run (limits page, L3).
+  a started mark and no result settles `unknown`; a crash or a
+  lost lease between the mark's commit and the handler's start is the one
+  case where such a call did not run (limits page, L3).
 - **`canceled`.** A call never dispatched (a cancel, an interrupt, its
   deadline passed before it started, before or after a crash) ends
   `canceled`: it did not run. A re-run never dispatched ends `unknown`
@@ -2200,7 +2255,11 @@ the zeroed pages into the main file and empties the log. The checkpoint
 cannot finish while another connection reads the log; each try waits up
 to the busy timeout (30 s) or `ctx`'s deadline, whichever comes first (a
 `ctx` canceled without a deadline waits the 30 s out), so give `ctx` a
-deadline to bound the call. `Erase` and `Delete` try again, on a real
+deadline to bound the call. **All other calls of the Store wait meanwhile**,
+lease renewals too: a wait of 12 s or more can cost a session its lease, and
+a tool call that runs then can end `unknown`. So erase and delete when no
+backup or viewer reads the file, or with a deadline of a few seconds, and
+repeat the call. `Erase` and `Delete` try again, on a real
 timer, until the log is clean or `ctx` ends; then the session is erased
 or deleted and the error wraps `ErrErasureIncomplete`: call it again
 once the reader is gone (a repeat checkpoints even though the session
@@ -2250,6 +2309,9 @@ sqlite3 sessions.db "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"
   session recorded what the step is shown. Shape the request with the
   agent's options, and the instructions of a run with a prompt file and
   values (`thread.Instructions`, `thread.Values`).
+- **A `weft.ToolSource` is read once per wake**, where a run of the agent
+  alone reads it at every step. All steps of the wake show and run what it
+  returned; a tool that appears or goes counts from the next wake on.
 - **Guards per turn.** `MaxSteps`, `UsageLimit` (the turn's model
   steps, its `weft.Subagent` calls and what its subagents reported when
   they ended; limits L27), `DetectLoops` and
@@ -2335,7 +2397,7 @@ of `Erase` when it also wraps the source's `Destroy` error.
 | `CapError` | fix the call | `journal.ErrCap` | the same, as a type: `Cap`, `Limit`, `Got` | as `ErrCap` |
 | `ErrClosed` | fix the setup | | every call that reaches the store of a closed `Storage`, a wait on it included | open the Storage again |
 | `ErrBusy` | retry | | `Send` with `BusyReject` while a turn is open or queued; `Branch`, `AddMessage`, `Uncompact`, `Worker.Compact` while a turn is open | retry later |
-| `ErrDamaged` | not servable | `ErrNotServable`, `journal.ErrCorrupt` | `Start`, the bounded reads and a wake of a journal that breaks a rule every writer keeps, or whose bytes the store cannot read back (`journal.ErrCorrupt`); an `Export` of a session that misses a record; an `Import` of an export with a record missing, moved or its envelope changed. A changed payload is not found by `Export`, `Import` or a read, which take payloads as stored: only a fork, and a wake for the calls it decides on or runs, check them. An iterator yields what it read before the damage, then it; `Watch` of a journal damaged past what it yielded goes on until `ctx` ends; `Export` and `Delete` still work | stop and investigate; restore from a backup |
+| `ErrDamaged` | not servable | `ErrNotServable`, `journal.ErrCorrupt` | `Start`, the bounded reads and a wake of a journal that breaks a rule every writer keeps, or whose bytes the store cannot read back (`journal.ErrCorrupt`); a wake of a session whose stored count of unread inbox rows is above the rows there are (a partial restore: each wake does the work it finds, then fails, as no release can succeed; under `Run` a message sent through the Worker's own Storage is still served at once, one from another process within a lease TTL); an `Export` of a session that misses a record; an `Import` of an export in which a record before the last is missing, moved or has a changed envelope. A changed envelope of the last record, and records missing at the end, are not found: an export does not name its head (§2, "Moving a session"). A changed payload is not found by `Export`, `Import` or a read, which take payloads as stored: only a fork, and a wake for the calls it decides on or runs, check them. An iterator yields what it read before the damage, then it; `Watch` of a journal damaged past what it yielded goes on until `ctx` ends; `Export` and `Delete` still work | stop and investigate; restore from a backup |
 | `ErrLeaseLost` | retry | | `Worker.Wake` whose lease ran out on its local timer (no renewal within 0.9 × `LeaseTTL`), or on the store's clock with no other wake having claimed the session: it stopped writing. It is not `journal.ErrFenced`, which `Wake` acknowledges with nil | retry the wake once the lease lapses (`Run` does, a lease TTL later); if frequent, raise `LeaseTTL` or fix store latency |
 | `ErrWakeBudgetTooSmall` | not servable | `ErrNotServable` | a wake whose `WakeBudget` cannot fit a step | set `ModelTimeout`, tool timeouts and approval rule bounds (`weft.ApprovalRuleTimeout`) that fit `WakeBudget` (§5, §7) |
 | `ErrBadInput` | fix the call | | a call refused as written, before anything is offered: an option out of its range, a malformed key, `IdempotencyKey` ("idempotency key …: ' ' at byte 1: an idempotency key is 1 to 128 bytes of A-Z a-z 0-9 . _ : -, starting with a letter or a digit") or approval id ("not an approval ID: …"), a missing required `IdempotencyKey` (`Turn.FollowUp` needs the steer's), an option the verb does not take, a reserved actor, a message that is not a user message, `SetInfo` naming neither a title nor metadata (`Title("")` counts as not given) | fix the call |

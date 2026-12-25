@@ -632,7 +632,8 @@ type modelError struct{ err error }
 func (e modelError) Error() string { return e.err.Error() }
 func (e modelError) Unwrap() error { return e.err }
 
-// respond runs the model call in its own goroutine while the wake keeps
+// respond runs the model call of req, whose Transcript becomes the
+// model's, in its own goroutine while the wake keeps
 // the lease in the background. When the lease is lost, the wake is
 // killed or its context ends, the call's context is canceled and the
 // call is waited for: it does not outlive the wake. Worker.ModelTimeout,
@@ -662,12 +663,11 @@ func (x *wake) respond(req Request) (Response, error) {
 		}()
 	}
 	rctx := x.runCtx(mctx, len(x.st.Turns)-1)
-	shown := req // the model's own copy of the transcript: the state shares its content
-	shown.Transcript = CloneMessages(req.Transcript)
+	ownContent(req.Transcript) // the state shares it (Transcript), and the model may write to what it is given
 	go func() {
 		rp := reply{err: fmt.Errorf("the model call: %w", errGoexit)} // unless it returns
 		defer func() { c <- rp }()
-		rp.r, rp.err = x.w.Model.Respond(rctx, shown)
+		rp.r, rp.err = x.w.Model.Respond(rctx, req)
 	}()
 	// stop cancels the call and waits for the model's own reply.
 	stop := func() {
@@ -1922,7 +1922,7 @@ func StepRecords(s *State, t *Turn) []core.StepRecord {
 			}
 		}
 		out[i] = core.StepRecord{Index: i, StopReason: m.Response.StopReason, Usage: m.Response.Usage,
-			Text: m.Response.Message.Text(), ToolCalls: calls, Results: s.results(m, nil),
+			Text: m.Response.Message.Text(), ToolCalls: calls, Results: slices.Collect(s.results(m, nil)),
 			Answered: core.ModelInfo{Provider: m.Response.Provider.Provider, Name: m.Response.Provider.Model}}
 		for _, id := range m.Tools {
 			ts := s.Steps[id]

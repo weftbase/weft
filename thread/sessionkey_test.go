@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -184,5 +185,33 @@ func TestParseSessionKeyErrorText(t *testing.T) {
 	_, err := thread.ParseSessionKey("ns~")
 	if want := `thread: bad input: session key "ns~": journal: bad id: empty session id`; err == nil || err.Error() != want {
 		t.Errorf("ParseSessionKey(\"ns~\") = %v, want %s", err, want)
+	}
+}
+
+// What a read returns beside its error is a zero value, and a service that
+// logs it as JSON gets JSON: a key that names nothing is left out, and one
+// that names a session is written as before.
+func TestZeroReadsAreJSON(t *testing.T) {
+	st := thread.Memory(thread.ExternalWorkers())
+	defer func() { _ = st.Close() }()
+	info, err := st.Session(thread.SessionKey{ID: "nobody"}).Info(t.Context())
+	if !errors.Is(err, thread.ErrNotFound) {
+		t.Fatalf("Info = %v, want ErrNotFound", err)
+	}
+	for name, v := range map[string]any{"SessionInfo": info, "ChildInfo": thread.ChildInfo{},
+		"ToolApproval": thread.ToolApproval{}, "UnknownCall": thread.UnknownCall{}} {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		back := reflect.New(reflect.TypeOf(v))
+		if err := json.Unmarshal(raw, back.Interface()); err != nil {
+			t.Errorf("%s: %s does not read back: %v", name, raw, err)
+		}
+	}
+	raw, err := json.Marshal(thread.SessionInfo{Key: thread.SessionKey{Namespace: "a", ID: "s"}, Definition: "bot"})
+	if want := `{"key":"a~s","definition":"bot"}`; err != nil || string(raw) != want {
+		t.Errorf("Marshal = %s (%v), want %s", raw, err, want)
 	}
 }
