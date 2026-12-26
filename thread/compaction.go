@@ -132,7 +132,12 @@ type Estimator interface {
 // SummaryInput is what a Summarizer is asked to summarize: Messages is
 // the range as the summarizer sees it, PrevSummary the previous summary
 // (the iterative chain), SystemPrompt the prompt to send, MaxTokens the
-// output cap.
+// output cap. Messages is the range alone: it mostly ends with the
+// model's own answer and may hold tool calls and results. A Summarizer
+// that sends it to a model adds a last user message that asks for the
+// summary (Claude 4.6 and later refuse a request that ends with an
+// assistant message), and declares the tools or writes their calls and
+// results as text; weft's own summary request does both.
 type SummaryInput struct {
 	Messages     []core.Message
 	PrevSummary  string
@@ -333,7 +338,8 @@ type CompactionConfig struct {
 	// default, 80% of the reserve in force.
 	SummaryMaxTokens int64
 	// Summarizer replaces text production: it gets the range, the
-	// previous summary and the prompt, and returns the text. It replaces
+	// previous summary and the prompt, and returns the text (SummaryInput
+	// says what a request made of them needs). It replaces
 	// the summary model, so Define refuses it beside SummaryModel. A
 	// summarizer that knows its output was cut short
 	// returns an error wrapping ErrSummaryTruncated.

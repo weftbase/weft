@@ -8,6 +8,42 @@ is pre-1.0. A release is one tag for the framework, `vX.Y.Z`, plus
 This repository starts at 0.29.0. The code before it, its releases and
 their entries are not here.
 
+## 0.29.2 — 2026-12-26
+
+Bug fixes. Nothing to change in your code: no public name and no default
+changed, and the stored format is the same.
+
+### Fixed
+
+**Compaction**
+
+- **A summary works on Claude 4.6 and later.** The summary request mostly
+  ended with the model's own answer, and those models refuse that with a 400,
+  so `Worker.Compact`, automatic compaction and the one after a context
+  overflow failed. The request now ends with a user message that asks for the
+  summary, for every model. Tool calls and results in the summarized part are
+  sent as text, because the request declares no tools and a vendor may refuse
+  tool calls without them. Two user messages in a row are sent as one. A
+  `Summarizer` of your own and the function of `SummarizeAbandoned` get the
+  same input as before; their docs now say what a model call over it needs. A
+  recorded exchange (`wefttest.Replay`) of a summary request has to be
+  recorded again.
+- **A stop stored while a compaction runs is applied before the model is
+  asked.** After `Turn.Cancel`, `BusyInterrupt` or `BusyRollback` during an
+  automatic compaction, or the one after a context overflow, the turn's own
+  model call was still made, and a quick answer was recorded in the canceled
+  turn. The turn now ends `canceled` once the compaction has ended. Price: one
+  more read of the inbox after a compaction; a step without one reads as often
+  as before.
+
+**Models**
+
+- openai: `Usage.CacheWriteTokens` is filled from the server's
+  `prompt_tokens_details.cache_write_tokens` (OpenAI from GPT-5.6 on,
+  OpenRouter, Kimi). It was dropped, so a cost computed from the usage was too
+  low: cache writes cost more than other input. The count is a part of
+  `InputTokens`, as before.
+
 ## 0.29.1 — 2026-12-25
 
 Bug fixes, and less memory and time for long sessions, many waiting messages

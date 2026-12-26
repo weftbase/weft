@@ -3,6 +3,7 @@ package openai
 import (
 	"cmp"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -289,15 +290,30 @@ func mapFinish(reason string, hasCalls bool) (stop core.StopReason, raw string, 
 }
 
 // toUsage maps the final chunk's usage, including the detail splits
-// when the server sends them: cached prompt tokens and reasoning
-// completion tokens are reporting subsets of the totals, never added
-// to them. The detail objects are plain values — absent
+// when the server sends them: prompt tokens read from and written to a
+// cache, and reasoning completion tokens, are reporting subsets of the
+// totals, never added to them. The detail objects are plain values — absent
 // on compat-gateway chunks, their fields decode as zero.
 func toUsage(u openai.CompletionUsage) core.Usage {
 	return core.Usage{
 		InputTokens:       u.PromptTokens,
 		OutputTokens:      u.CompletionTokens,
 		CachedInputTokens: u.PromptTokensDetails.CachedTokens,
+		CacheWriteTokens:  cacheWrite(u),
 		ReasoningTokens:   u.CompletionTokensDetails.ReasoningTokens,
 	}
+}
+
+// cacheWrite is the prompt tokens the server wrote to its cache:
+// prompt_tokens_details.cache_write_tokens (OpenAI, OpenRouter, Kimi),
+// which the SDK has no field for. It is a part of prompt_tokens, so it is
+// held to that range, and what is no whole number reads as none. OpenAI's
+// count may overlap cached_tokens.
+func cacheWrite(u openai.CompletionUsage) int64 {
+	var n int64
+	raw := u.PromptTokensDetails.JSON.ExtraFields["cache_write_tokens"].Raw()
+	if raw == "" || json.Unmarshal([]byte(raw), &n) != nil {
+		return 0
+	}
+	return max(0, min(n, u.PromptTokens))
 }

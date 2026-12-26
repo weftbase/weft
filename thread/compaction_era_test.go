@@ -13,6 +13,7 @@ import (
 
 	"github.com/weftbase/weft/core"
 	"github.com/weftbase/weft/core/wefttest"
+	"github.com/weftbase/weft/internal/compaction"
 	"github.com/weftbase/weft/journal"
 	"github.com/weftbase/weft/thread"
 )
@@ -119,7 +120,8 @@ func normalized(t *testing.T, line map[string]json.RawMessage) map[string]json.R
 // kept, pins, tokens, the summary model's provider, model and usage, the
 // actor) and the same
 // payload (the summary). The plan returned, the preview and what the
-// summary model was asked (prompt, range, output cap) are the same too.
+// summary model was asked (prompt, range, output cap) are the same too,
+// but for the ask that ends the request.
 func TestCompactWritesTheRecordTheOlderOptionsWrote(t *testing.T) {
 	ctx := context.Background()
 	st := fixtureStorage()
@@ -153,6 +155,9 @@ func TestCompactWritesTheRecordTheOlderOptionsWrote(t *testing.T) {
 	if !reflect.DeepEqual(preview, want.Preview) || !reflect.DeepEqual(plan, want.Plan) {
 		t.Errorf("preview %+v, plan %+v; the older build's %+v, %+v", preview, plan, want.Preview, want.Plan)
 	}
+	for i := range want.Requests { // since 0.29.2 the request ends with weft's own ask
+		want.Requests[i].Messages = compaction.SummaryInput("", want.Requests[i].Messages)
+	}
 	got, _ := json.Marshal(summarizer.Requests())
 	if old, _ := json.Marshal(want.Requests); !bytes.Equal(got, old) {
 		t.Errorf("the summary model was asked\n %s\nthe older build asked\n %s", got, old)
@@ -166,12 +171,12 @@ func TestCompactWritesTheRecordTheOlderOptionsWrote(t *testing.T) {
 	if len(gotLines) != len(wantLines) {
 		t.Fatalf("export has %d lines, the older build's %d", len(gotLines), len(wantLines))
 	}
-	var compaction int
+	var compacted int
 	for i := range wantLines {
 		if !bytes.Contains(wantLines[i]["envelope"], []byte(`"kind":"compaction"`)) {
 			continue
 		}
-		compaction++
+		compacted++
 		g, o := normalized(t, gotLines[i]), normalized(t, wantLines[i])
 		gb, _ := json.Marshal(g)
 		ob, _ := json.Marshal(o)
@@ -186,8 +191,8 @@ func TestCompactWritesTheRecordTheOlderOptionsWrote(t *testing.T) {
 			t.Errorf("head %s", env.Head)
 		}
 	}
-	if compaction != 1 {
-		t.Fatalf("%d compaction records in the older build's export, want 1", compaction)
+	if compacted != 1 {
+		t.Fatalf("%d compaction records in the older build's export, want 1", compacted)
 	}
 }
 
@@ -228,12 +233,12 @@ func TestReplacePlanWritesTheRecordWithCompactorWrote(t *testing.T) {
 	if len(gotLines) != len(wantLines) {
 		t.Fatalf("export has %d lines, the older build's %d", len(gotLines), len(wantLines))
 	}
-	var compaction int
+	var compacted int
 	for i := range wantLines {
 		if !bytes.Contains(wantLines[i]["envelope"], []byte(`"kind":"compaction"`)) {
 			continue
 		}
-		compaction++
+		compacted++
 		gb, _ := json.Marshal(normalized(t, gotLines[i]))
 		ob, _ := json.Marshal(normalized(t, wantLines[i]))
 		if !bytes.Equal(gb, ob) {
@@ -243,8 +248,8 @@ func TestReplacePlanWritesTheRecordWithCompactorWrote(t *testing.T) {
 			t.Errorf("the older build's record is not manual: %s", ob)
 		}
 	}
-	if compaction != 1 {
-		t.Fatalf("%d compaction records in the older build's export, want 1", compaction)
+	if compacted != 1 {
+		t.Fatalf("%d compaction records in the older build's export, want 1", compacted)
 	}
 }
 

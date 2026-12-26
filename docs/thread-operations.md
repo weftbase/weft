@@ -853,9 +853,17 @@ falls behind the live events is resynced, never failed. A turn the records hold 
 `turn.Cancel(ctx)` cancels the turn durably. A model call in flight is
 stopped and its answer is not recorded: a wake awaiting it through the
 same Storage is told at once, one in another process at its next lease
-renewal (every half lease TTL). Stopping cancels the call's context: a
+renewal (every half lease TTL), as is a wake that was just starting the
+call. An answer that comes before the wake has learned of the stop is
+recorded and its usage counted; the turn ends canceled all the same, and
+none of the answer's tool calls starts. Stopping cancels the call's context: a
 model adapter that ignores its context holds the wake until the call
-returns, so bound it with the definition's `ModelTimeout`. The stopped call
+returns. `ModelTimeout` does not help there: it cancels the same context
+and waits for the call too. Such an adapter has to heed its context, or
+bound its call itself; weft's own do. An automatic compaction that runs
+when the stop is stored is not cut off: its hooks and summary call end
+first (`ModelTimeout` bounds them), then the turn ends canceled and its
+model is not asked. The stopped call
 records no answer, and its usage is not counted (`Usage`,
 `UsageLimit`), though the provider may still bill it. The turn ran:
 `Wait` reports `ErrCanceled`, not `ErrNotRun`. Tool calls in flight
@@ -1546,7 +1554,7 @@ and a `Window` that cannot hold `Reserve` and
 | `SummaryPrompt` | the built-in prompt | replaces the summary prompt |
 | `SummaryInstructions` | none | appended to every summary prompt, before a call's own `SummaryInstructions` |
 | `SummaryMaxTokens` | 80% of the reserve | the summary's output cap |
-| `Summarizer` | the summary model | replaces text production |
+| `Summarizer` | the summary model | replaces text production; it is given the range alone, without the closing request weft adds to its own (below) |
 | `Trimmer` | none | the trigger's cheap pre-pass; `thread.ClearOldToolResults(n)` is the built-in one |
 | `Before` | none | sees every planned summary compaction: `KeepPlan()` (with its edits), `SkipCompaction()`, or `ReplacePlan(p)` (no summarizer is asked; the trigger's plan replaced is recorded `hook`, a manual one stays `manual`, the overflow re-run's `overflow`) |
 | `After` | none | runs once a compaction record is appended |
@@ -1558,6 +1566,15 @@ One planner computes every compaction: the trigger before a model step
 overflow re-run (`overflow`), and the manual calls (`manual`, whatever
 `Before` returned: a manual compaction never counts toward
 `MaxPerSession` or `MinTurnsBetween`), under the same configuration.
+The summary model is sent the summary prompt, the previous summary, the
+range, and last a user message that asks for the summary, since some
+models refuse a request that ends with their own answer. Tool calls and
+results in the range are sent as text, no tools are declared, and
+messages of one role in a row are sent as one, since some models refuse
+two user messages in a row (a message of nothing but thinking or empty
+text is left out). A `Summarizer` of yours, and the function of
+`SummarizeAbandoned`, get the messages without these changes: one that
+calls a model does the same itself.
 With no window (`Window` and `ModelWindows` unset; no model or adapter
 supplies one) the trigger and the trimmer are off, and `NewWorker` logs
 one Warn line per definition that says so (`ModelWindows` with 0 for the
@@ -1589,7 +1606,10 @@ other runs in that wake, and the step is asked. With no `ModelTimeout` it
 has no bound. A wake's compaction that fails is one Warn line, `thread:
 automatic compaction failed`, with the session, the reason and the cause.
 A wake that dies in it counts as a restart, and a step cut
-off twice in a row is asked without compacting. A model step
+off twice in a row is asked without compacting. After a compaction,
+written or failed, the wake reads the inbox once more: a `Turn.Cancel` or
+an interrupting `Send` stored meanwhile ends the turn before the model
+call (§6). A model step
 that overflows the window compacts and asks again once in the same
 turn, which `thread.MaxRestarts` does not count as a restart.
 

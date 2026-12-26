@@ -1,0 +1,99 @@
+[
+  {
+    "Messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "q1"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_call",
+            "id": "c1",
+            "name": "lookup",
+            "args": {
+              "id": "x7"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": [
+          {
+            "type": "tool_result",
+            "call_id": "c1",
+            "name": "lookup",
+            "content": "found 42",
+            "is_error": false
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "a1"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "q2"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "a2"
+          }
+        ]
+      }
+    ],
+    "PrevSummary": "",
+    "Instructions": "",
+    "MaxTokens": 13107,
+    "Reason": "manual",
+    "SystemPrompt": "You are summarizing the older part of a conversation so it can be\nreplaced by this summary. Under each of these exact headings, in this\norder, write that part's content in plain prose:\n\nGoal:\nConstraints:\nProgress:\nKey Decisions:\nNext Steps:\nCritical Context:\n\nThen, last, two lists that carry over anything the previous summary\nalready listed, one item per line, no bullets:\n\nFiles read:\nFiles modified:\n\nKeep every file path, identifier, number, and decision exact. A detail\nyou drop is a detail the conversation loses. Do not add commentary\nabout this task.\n\nkeep ids"
+  },
+  {
+    "Messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "q3"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "a3"
+          }
+        ]
+      }
+    ],
+    "PrevSummary": "summary 1",
+    "Instructions": "be short",
+    "MaxTokens": 13107,
+    "Reason": "manual",
+    "SystemPrompt": "You are summarizing the older part of a conversation so it can be\nreplaced by this summary. Under each of these exact headings, in this\norder, write that part's content in plain prose:\n\nGoal:\nConstraints:\nProgress:\nKey Decisions:\nNext Steps:\nCritical Context:\n\nThen, last, two lists that carry over anything the previous summary\nalready listed, one item per line, no bullets:\n\nFiles read:\nFiles modified:\n\nKeep every file path, identifier, number, and decision exact. A detail\nyou drop is a detail the conversation loses. Do not add commentary\nabout this task.\n\nkeep ids\n\nbe short"
+  }
+]

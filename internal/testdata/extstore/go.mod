@@ -5,7 +5,7 @@ module example.com/extstore
 
 go 1.26.0
 
-require github.com/weftbase/weft v0.29.1
+require github.com/weftbase/weft v0.29.2
 
 require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
@@ -16,7 +16,7 @@ require (
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
-	github.com/weftbase/weft/core v0.29.1 // indirect
+	github.com/weftbase/weft/core v0.29.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/otel v1.47.0 // indirect
 	go.opentelemetry.io/otel/log v1.47.0 // indirect

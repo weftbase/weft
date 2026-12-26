@@ -21,7 +21,7 @@ type Usage struct {
 	InputTokens       int64 `json:"input_tokens"`
 	OutputTokens      int64 `json:"output_tokens"`
 	CachedInputTokens int64 `json:"cached_input_tokens,omitempty"` // ⊆ InputTokens: read from a prompt cache
-	CacheWriteTokens  int64 `json:"cache_write_tokens,omitempty"`  // ⊆ InputTokens: written to a prompt cache (anthropic)
+	CacheWriteTokens  int64 `json:"cache_write_tokens,omitempty"`  // ⊆ InputTokens: written to a prompt cache (anthropic, openai)
 	ReasoningTokens   int64 `json:"reasoning_tokens,omitempty"`    // ⊆ OutputTokens
 }
 

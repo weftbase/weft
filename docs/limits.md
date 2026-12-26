@@ -435,7 +435,9 @@ Contents: [recovery and effects](#recovery-and-effects) ·
 - **What happens.** `Turn.Cancel` of a turn whose model call runs in
   another process stops that call at its Worker's next lease renewal:
   within half the lease TTL, 15 s at the default of 30 s. Through the
-  Storage the Worker runs on it is stopped at once.
+  Storage the Worker runs on it is stopped at once, unless the call was just
+  starting. An answer that comes before the stop is noticed is recorded and its
+  usage counted; the turn still ends canceled.
 - **Why.** As L12a: the store tells other processes nothing.
 - **Host.** Cancel in the Worker's process where speed counts, or lower
   `thread.LeaseTTL` (L9).

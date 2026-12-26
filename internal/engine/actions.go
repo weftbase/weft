@@ -205,7 +205,8 @@ func (x *wake) evidence(row journal.InboxRow, reason string) error {
 // cut off in the summary call counts as a restart, and the step whose
 // asks were cut off twice in a row is asked with no compaction, so a host
 // that ends each invocation too early pays for two summaries at most and
-// goes on.
+// goes on. A stop stored while a compaction ran is applied before the
+// call (stopCompacted).
 func (x *wake) callModel() error { return x.ask(nil) }
 
 // ask is callModel; overflow is the core.ErrContextOverflow failure of
@@ -228,6 +229,9 @@ func (x *wake) ask(overflow error) error {
 	if overflow == nil && cut <= 1 {
 		if err := x.autoCompact(); err != nil {
 			return err
+		}
+		if x.stopCompacted() {
+			return nil // the next plan reads the inbox again and applies the stop
 		}
 	}
 	req := x.w.request(step, Transcript(x.st))
@@ -386,7 +390,8 @@ var modelIntentPayload = []byte(`{}`)
 // end the wake. Under push, what no longer fits the time left is the next
 // invocation's: the model call after the compaction, or the compaction
 // itself, when the time left cut it short of its ModelTimeout. That one
-// asks the step again, which counts as a restart.
+// asks the step again, which counts as a restart. A stop stored while the
+// compaction ran comes before all of that (stopCompacted).
 func (x *wake) reRun(cause error) error {
 	by, ok := x.compactTime(0)
 	if !ok {
@@ -395,6 +400,9 @@ func (x *wake) reRun(cause error) error {
 	short := x.exec.Push != nil && x.remaining() < x.w.ModelTimeout
 	err := x.compactNow(journal.CompactOverflow, true, by)
 	var f compactFailure
+	if (err == nil || errors.As(err, &f)) && x.stopCompacted() {
+		return nil // the next plan reads the inbox again and applies the stop
+	}
 	switch {
 	case short && errors.Is(err, errCompactLate):
 		return nil

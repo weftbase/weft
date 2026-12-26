@@ -423,8 +423,9 @@ func (h *ToolApprovalHandle) Deny(ctx context.Context, reason string, opts ...De
 // Edit corrects the call's arguments: args must be a JSON object with no
 // key twice, else an error wrapping weft.ErrInvalidDecision and
 // ErrBadInput, before anything is offered. The tool reads its numbers as
-// written (7.50 stays 7.50). The approval closes (ToolApprovalEdited) and a
-// new one opens over args, with the editor counted as its first
+// written (7.50 stays 7.50), but for -0: among whole numbers alone it
+// reaches the tool as 0 (docs/journal-format.md section 7). The approval
+// closes (ToolApprovalEdited) and a new one opens over args, with the editor counted as its first
 // approver: where one approval suffices the call runs on args at once.
 func (h *ToolApprovalHandle) Edit(ctx context.Context, args json.RawMessage, opts ...DecideOption) error {
 	return h.fail("edit", h.answer(ctx, engine.OutcomeEdit, "", args, false, opts))

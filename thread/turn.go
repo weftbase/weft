@@ -513,11 +513,16 @@ func (t *Turn) FollowUp(ctx context.Context, opts ...CommandOption) (*Turn, erro
 // cancel record carries the write's Actor. A Worker serving the session
 // applies it: a wake awaiting the turn's model call through the same
 // Storage is told at once, one in another process at its next lease
-// renewal (every half lease TTL). A Send with BusyInterrupt or
+// renewal (every half lease TTL), as is a wake that was just starting the
+// call; an answer that comes before the wake has learned of the stop is
+// recorded and its usage counted, and the turn ends canceled all the same.
+// A Send with BusyInterrupt or
 // BusyRollback stops a model call in flight the same way. Stopping
 // cancels the call's context: a model adapter that ignores its context
-// holds the wake until the call returns (bound it with the
-// definition's ModelTimeout). The stopped call records no answer: its output is
+// holds the wake until the call returns (ModelTimeout cancels the same
+// context, so it does not bound such an adapter). An automatic compaction
+// that runs meanwhile ends first; the model call it was for is not made.
+// The stopped call records no answer: its output is
 // dropped and its usage is not counted (Usage, UsageLimit), though the
 // provider may still bill it. The turn ran: Wait reports ErrCanceled,
 // not ErrNotRun.

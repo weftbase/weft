@@ -1251,6 +1251,28 @@ func (x *wake) compactNow(reason string, strict bool, by time.Time) error {
 	return x.writeCompaction(plan, nil)
 }
 
+// stopCompacted looks for a stop, a cancel of the open turn or a message
+// that interrupts it (endsOpenTurn), once after a compaction of this wake
+// ran, written or not: it may have taken as long as a model call, and the
+// inbox was last read before it. True: the inbox is read again before the
+// next plan, which ends the turn; the step's intent stays without an
+// answer, as after a call a stop cut off (errModelStopped). When no
+// compaction ran it reads nothing. A look that fails tells of none, as in
+// stopWaits. The compaction itself is not cut off by a stop, and one
+// stored after this look is found as in any model call (respond).
+func (x *wake) stopCompacted() bool {
+	if !x.compactRan {
+		return false
+	}
+	x.compactRan = false
+	stop, err := x.endsOpenTurn()
+	if err != nil || !stop {
+		return false
+	}
+	x.inboxStale = true
+	return true
+}
+
 // compactRoom is the room an automatic compaction needs: its record, then
 // the model step it is for (journal.StepRecords: the step's intent, its
 // result and the turn's close), so the step a compaction is written for
@@ -1295,6 +1317,7 @@ func (x *wake) leased(by time.Time, fn func(ctx context.Context) (Compaction, bo
 			}
 		}()
 	}
+	x.compactRan = true
 	type res struct {
 		c   Compaction
 		ok  bool

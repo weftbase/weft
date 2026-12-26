@@ -527,7 +527,9 @@ func (f summarizeAbandoned) applyBranch(c *branchCall) { c.summarize = f }
 
 // SummarizeAbandoned returns the BranchOption that summarizes the
 // branch being left with sum (the host's model call) and shows the
-// summary in its place on the new path. An error from sum fails the
+// summary in its place on the new path. sum gets the messages as they
+// are, mostly with the model's answer last: a model call over them needs
+// what SummaryInput says of a Summarizer's. An error from sum fails the
 // Branch, which writes nothing; a panic in sum is its error, reported
 // once (one Warn "thread: hook panicked" line through slog.Default). A
 // nil sum is no summary, the default.

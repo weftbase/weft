@@ -421,3 +421,18 @@ sentinel. An empty summary is a failure too.
   (`thread.Proceed()`), not reassignable package variables.
   `Estimator.Estimate` returns `int64` tokens like every other number
   here, and `SummaryMaxTokens` takes `int64`.
+
+## Amendment 2026-12-26 — how weft's own summary request ends
+
+The request for a summary was the range alone, which mostly ends with the
+model's own answer. Claude 4.6 and later refuse such a request with a
+400, so no compaction worked there. Weft's own request now ends with a
+user message that asks for the summary (`compaction.Ask`, a golden like
+the other model-visible bytes), for every vendor. Messages of one role in
+a row are sent as one, because some servers' chat templates refuse two
+user messages in a row; a message of nothing but thinking or empty text,
+of which weft's adapters send no word, is left out first. Tool calls and
+results in the range are sent as text, as §2's "plain transcript" says:
+the request declares no tools, and a vendor may refuse tool calls without
+them. Only this request changed: a user's `Summarizer`, the function of
+`SummarizeAbandoned`, the prompt and every stored byte are as before.

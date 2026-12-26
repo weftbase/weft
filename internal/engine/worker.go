@@ -909,6 +909,10 @@ type wake struct {
 	// compactLate says that an automatic compaction of this wake ran out
 	// of its time (autoCompact): the trigger rests until the next wake.
 	compactLate bool
+	// compactRan says that a compaction ran (its hooks, trimmer or summary
+	// call: leased) and no look for a stop came after it (stopCompacted), nor
+	// a read of the inbox (readInbox).
+	compactRan bool
 	// ctx is the lease's context: the watchdog cancels it at the lost
 	// point. host is the caller's, for the hand-off after self-fencing.
 	ctx   context.Context
@@ -1170,6 +1174,7 @@ func (x *wake) readInbox() error {
 	}
 	x.inbox, x.consumed, x.inboxStale, x.inboxAppends = left, nil, false, x.appends
 	x.stopSeen = false
+	x.compactRan = false // this read is the look
 	if len(left) > 0 {
 		x.unfound = 0
 	}

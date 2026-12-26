@@ -611,7 +611,8 @@ that read. A call held back until later (`Parallelism`, `Sequential`,
 a stop right before it starts, after the results of the finished calls are
 stored. (If exactly this read fails, the call starts, and the stop is
 taken at the next read. Nor does the wake look before it creates a child
-while a call already marked started has yet to be dispatched.) A cancel or steer for a turn not started yet waits for it. A `BusyInterrupt` or `BusyRollback` send writes no cancel
+while a call already marked started has yet to be dispatched.) It looks
+once more after a compaction, before the model call that comes next. A cancel or steer for a turn not started yet waits for it. A `BusyInterrupt` or `BusyRollback` send writes no cancel
 record: the felled turn's end and the new turn's start share one append,
 and its open calls settle as above. A Worker's shutdown writes nothing:
 when `ShutdownGrace` ends first it abandons the running wake, and the next

@@ -13,7 +13,8 @@ import (
 // Summarizer is the engine.CompactSummarizer of a core model: the
 // agent's own (Agent.Model) or a cheaper one. Each summary is one text
 // step under the summary prompt, capped at the input's MaxTokens, with
-// no tools and no cache hints; a max_tokens finish is
+// no tools and no cache hints, over compaction.SummaryInput: the range's
+// tool calls as text, and a user message that asks for the summary last; a max_tokens finish is
 // engine.ErrSummaryTruncated, never half a summary.
 type Summarizer struct {
 	Model core.Model

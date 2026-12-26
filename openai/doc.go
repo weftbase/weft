@@ -35,6 +35,12 @@
 //     in front of one, or an injected Client, pin Dialect(DialectObject).
 //     To every other server, OpenAI's own API included, it is not sent:
 //     their Chat Completions take none.
+//   - Usage.CachedInputTokens and Usage.CacheWriteTokens are the server's
+//     prompt_tokens_details.cached_tokens and cache_write_tokens (OpenAI
+//     from GPT-5.6 on, OpenRouter, Kimi). Each is a part of InputTokens;
+//     in OpenAI's own usage users report that the two overlap, so a cost
+//     computed from them must not take their sum off the input unchecked.
+//     Qwen's cache_creation_input_tokens is not read.
 //   - SequentialTools sets parallel_tool_calls: false.
 //   - Params.MaxTokens is sent as max_completion_tokens, and as
 //     max_tokens to the servers that document only that name: GLM (z.ai,
